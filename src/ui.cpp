@@ -2265,6 +2265,7 @@ void MainWindow::ShowAboutDialog() {
         L"HTTP 8787-8790 接口、CatCatch 推送、配置/备份兼容。\n\n"
         L"原程序作者：逍遥一仙\n"
         L"重制版作者：CCHua\n"
+        L"重制版仓库：https://github.com/CC-Hua/M3U8-Batch-downloader\n"
         L"重制工程：本机离线构建，无外部运行时依赖。";
     MessageBoxW(hwnd_, msg.c_str(), L"关于", MB_OK);
 }
