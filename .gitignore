@@ -1,0 +1,41 @@
+# Build outputs
+build/*.o
+build/*.obj
+build/*.exe
+build/*.dll
+build/*.log
+build/release_v*/
+build/release_check_v*/
+build/src_v*/
+
+# Release binaries (kept as GitHub Release assets, not in Git)
+dist/*.exe
+dist/*.zip
+dist/SHA256SUMS*
+dist/发布包清单*
+dist/plugin_host.exe
+dist/ffmpeg.exe
+dist/aria2c.exe
+dist/Cache/
+dist/output/
+dist/plugin/
+
+# Plugin host build artifacts
+plugin_host/*.o
+plugin_host/*.obj
+plugin_host/*.exe
+plugin_host/*.dll
+
+# Runtime files
+*.log
+bakup.txt
+ERROR.txt
+Aria2.lock
+Cache/
+output/
+
+# Local editor/tooling
+.vs/
+.vscode/
+__pycache__/
+*.pyc

@@ -1,0 +1,3 @@
+LIBRARY plugin_test
+EXPORTS
+    PluginInfo @1 NONAME

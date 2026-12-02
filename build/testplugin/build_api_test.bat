@@ -1,0 +1,6 @@
+@echo off
+call "D:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars32.bat" >nul
+cd /d "%~dp0"
+cl /nologo /MT /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /I"..\..\plugin_sdk" plugin_api_test.c /link /DLL /DEF:plugin_api_test.def /OUT:plugin_api_test.dll
+if errorlevel 1 exit /b 1
+echo BUILD_OK
