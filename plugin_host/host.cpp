@@ -1,4 +1,4 @@
-﻿// M3U8_Rewrite 插件宿主（32 位）
+// M3U8_Rewrite 插件宿主（32 位）
 // 易语言编译出的 .dxy 插件是 32 位 DLL，而主程序是 64 位，
 // 因此由本进程负责加载插件、解析“插件信息”协议，并通过标准输入输出与主程序通信。
 #define WIN32_LEAN_AND_MEAN
@@ -269,7 +269,7 @@ static std::vector<Plugin> g_plugins;
 static std::deque<PluginEvent> g_events;
 static Plugin* g_menuOwner = nullptr;
 static int g_nextMenuId = 1;
-static const char* g_hostVersion = "0.0.34";
+static const char* g_hostVersion = "0.0.35";
 
 // 插件可能传 GBK（易语言/VC 默认代码页），也可能传 UTF-8。
 // 合法 UTF-8 原样保留，否则按 GBK 转成 UTF-8，避免菜单/日志乱码。
@@ -625,4 +625,5 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
 

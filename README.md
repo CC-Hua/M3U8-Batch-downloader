@@ -2,7 +2,7 @@
 
 按原版 `M3U8批量下载器【by:逍遥一仙】V1.4.8` 的操作习惯和下载流程重写的 C++17 / Win32 版本。主程序为原生 x64，插件宿主为 32 位；不依赖 .NET、Python 或 VC++ 运行库。
 
-当前版本：`v0.0.34`
+当前版本：`v0.0.35`
 
 ## 功能概览
 
@@ -42,11 +42,11 @@ M3U8 批量下载器 重制版说明.md
 插件宿主 `plugin_host\build.bat` 使用 Visual Studio 2022 BuildTools 的 32 位 MSVC 编译；如路径不同，修改批处理中的 `vcvars32.bat`。
 
 ```powershell
-cd M3U8_Rewrite
+cd M3U8-Batch-downloader
 .\build\build.ps1
 ```
 
-主程序输出到 `dist\M3U8_Rewrite_v0.0.34.exe`，插件宿主输出到 `plugin_host\plugin_host.exe`。
+主程序输出到 `dist\M3U8_Rewrite_v0.0.35.exe`，插件宿主输出到 `plugin_host\plugin_host.exe`。
 
 打包：
 
@@ -67,7 +67,7 @@ cd M3U8_Rewrite
 
 ## 发布
 
-发布包包含主程序、`plugin_host.exe`、`ffmpeg.exe`、`aria2c.exe`、配置文件和空目录，具体校验值见 Release 附件中的 `SHA256SUMS_v0.0.34.txt`。
+发布包包含主程序、`plugin_host.exe`、`ffmpeg.exe`、`aria2c.exe`、配置文件和空目录，具体校验值见 Release 附件中的 `SHA256SUMS_v0.0.35.txt`。
 
 ## 说明
 

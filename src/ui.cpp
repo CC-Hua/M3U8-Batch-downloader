@@ -83,7 +83,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.34";
+    return L"v0.0.35";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -2120,6 +2120,8 @@ void MainWindow::OnMenuCommand(int id) {
             if (n < 1) n = 1; if (n > 64) n = 64;
             maxTasks_ = n;
             Logger::Inst().Line(L"同时下载数已修改为：" + std::to_wstring(maxTasks_));
+            // 提高并发数后立即补位，不必等下一次 500ms 定时器。
+            PumpTasks();
         }
         break;
     }
@@ -3310,6 +3312,7 @@ void MainWindow::ShowMergeAssistant() {
 struct InputCtx {
     HWND hwnd = nullptr;
     HWND edit = nullptr;
+    std::wstring result;
     bool multiline = false;
     bool done = false;
     bool ok = false;
@@ -3325,19 +3328,21 @@ static LRESULT CALLBACK InputProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDOK) {
-            if (ctx) { ctx->ok = true; ctx->done = true; }
-            DestroyWindow(h);
+            if (ctx) {
+                // 在编辑框仍存活时先取值，避免窗口销毁顺序影响结果。
+                ctx->result = GetWindowTextStr(ctx->edit);
+                ctx->ok = true;
+                ctx->done = true;
+            }
             return 0;
         }
         if (LOWORD(wp) == IDCANCEL) {
             if (ctx) { ctx->ok = false; ctx->done = true; }
-            DestroyWindow(h);
             return 0;
         }
         break;
     case WM_CLOSE:
         if (ctx) { ctx->done = true; ctx->ok = false; }
-        DestroyWindow(h);
         return 0;
     case WM_CTLCOLORSTATIC:
         SetBkMode((HDC)wp, TRANSPARENT);
@@ -3401,7 +3406,7 @@ static std::wstring ShowInputDialog(HWND parent, const wchar_t* title, const wch
     while (!ctx.done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (!IsDialogMessageW(dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
-    std::wstring result = GetWindowTextStr(ctx.edit);
+    std::wstring result = ctx.result;
     EnableWindow(parent, TRUE);
     SetForegroundWindow(parent);
     if (IsWindow(dlg)) DestroyWindow(dlg);
@@ -3548,4 +3553,5 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
     if (!ctx.ok || ctx.sel < 0 || ctx.sel >= (int)variants.size()) return -1;
     return ctx.sel;
 }
+
 
