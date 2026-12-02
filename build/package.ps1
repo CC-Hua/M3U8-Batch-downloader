@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.0.35',
+    [string]$Version = '0.0.36',
     [string]$FFmpegSource = 'E:\Program Files\M3U8\ffmpeg.exe',
     [switch]$SkipBuild
 )

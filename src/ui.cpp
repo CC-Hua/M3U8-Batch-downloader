@@ -59,6 +59,7 @@ static std::wstring FindExistingTempDir(const std::wstring& outDir, const std::w
 
 enum {
     IDM_BASIC_OPENOUT = 30501, IDM_BASIC_IMPORT, IDM_BASIC_MAXTASKS, IDM_BASIC_RETRIES, IDM_BASIC_TIMEOUT, IDM_BASIC_ARIA2,
+    IDM_BASIC_SEGTHREADS,
     IDM_DL_HEADERS = 30001, IDM_DL_IGNORE, IDM_DL_VERIFY, IDM_DL_FORCE, IDM_DL_PROXY,
     IDM_DL_MANUAL, IDM_DL_PRE, IDM_DL_CONCAT_FORCE, IDM_DL_CONCAT_DISABLE, IDM_DL_CONCAT_NO_PRE,
     IDM_DL_MP4, IDM_DL_FLV, IDM_DL_TS, IDM_DL_RAW, IDM_DL_NONE, IDM_DL_KEEP, IDM_DL_SPEED,
@@ -83,7 +84,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.35";
+    return L"v0.0.36";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -576,6 +577,7 @@ bool MainWindow::Create(HINSTANCE hInst) {
     RefreshQueue();
 
     Aria2Client::Inst().Start(GetExeDir());
+    UpdateAria2Concurrency();
     http_.SetInfoProvider([this]() { return BuildInfoJson(); });
     http_.SetTaskHandler([this](HttpTask* t) {
         PostMessageW(hwnd_, WM_APP_HTTP_TASK, 0, (LPARAM)t);
@@ -1538,7 +1540,7 @@ void MainWindow::StartTask(const std::shared_ptr<DownloadTask>& t) {
     int active = 0;
     for (auto& q : queue_) if (q->IsActive()) active++;
     if (active >= maxTasks_) {
-        Logger::Inst().Line(L"当前同时下载数为 " + std::to_wstring(maxTasks_) + L"，任务已排队");
+        Logger::Inst().Line(L"当前同时下载任务数为 " + std::to_wstring(maxTasks_) + L"，任务已排队");
         return;
     }
     if (t->State() == TaskState::Waiting || (t->State() == TaskState::Failed || t->State() == TaskState::Canceled)) {
@@ -1974,7 +1976,8 @@ HMENU MainWindow::BuildMenuFor(int which) {
     auto sep = [&](HMENU m) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); };
     if (which == 0) {
         item(top, IDM_BASIC_IMPORT, L"导入配置");
-        item(top, IDM_BASIC_MAXTASKS, L"修改同时下载数");
+        item(top, IDM_BASIC_MAXTASKS, L"修改同时下载任务数");
+        item(top, IDM_BASIC_SEGTHREADS, L"修改分片同时下载数");
         item(top, IDM_BASIC_RETRIES, L"修改重试次数");
         item(top, IDM_BASIC_TIMEOUT, L"修改连接超时");
         item(top, IDM_BASIC_ARIA2, L"更改Aria2配置");
@@ -2084,6 +2087,22 @@ void MainWindow::RebuildTaskOptions() {
     opts_.postOnlyAfterAll = postOnlyAfterAll_;
     SetHttpProxy(proxy_);
 }
+void MainWindow::UpdateAria2Concurrency() {
+    // 分片并发是每个任务的 worker 数，aria2 的全局队列上限必须至少覆盖
+    // “同时任务数 × 每任务分片数”，否则调大分片数后实际仍会被截断。
+    int tasks = std::max(1, std::min(maxTasks_, 64));
+    int segments = std::max(1, std::min(opts_.segmentThreads, 64));
+    int total = tasks * segments;
+    // 修改设置时，已经运行中的任务仍使用原来的分片并发；不要因为调小新设置
+    // 而把它们正在使用的 aria2 队列上限一起缩小。
+    int activeSegments = 0;
+    for (auto& q : queue_) {
+        if (q->IsActive()) activeSegments += std::max(1, q->Options().segmentThreads);
+    }
+    total = std::max(total, activeSegments);
+    if (total > 256) total = 256;
+    Aria2Client::Inst().SetMaxConcurrentDownloads(total);
+}
 
 void MainWindow::OnMenuCommand(int id) {
     switch (id) {
@@ -2114,14 +2133,41 @@ void MainWindow::OnMenuCommand(int id) {
     }
     case IDM_BASIC_MAXTASKS: {
         bool ok = false;
-        std::wstring v = ShowInputDialog(hwnd_, L"修改同时下载数", L"同时下载任务数（1-64）：", std::to_wstring(maxTasks_), false, &ok);
+        std::wstring v = ShowInputDialog(hwnd_, L"修改同时下载任务数", L"同时下载任务数（1-64）：", std::to_wstring(maxTasks_), false, &ok);
         if (ok) {
             int n = _wtoi(TrimW(v).c_str());
             if (n < 1) n = 1; if (n > 64) n = 64;
             maxTasks_ = n;
-            Logger::Inst().Line(L"同时下载数已修改为：" + std::to_wstring(maxTasks_));
+            UpdateAria2Concurrency();
+            Logger::Inst().Line(L"同时下载任务数已修改为：" + std::to_wstring(maxTasks_));
             // 提高并发数后立即补位，不必等下一次 500ms 定时器。
             PumpTasks();
+        }
+        break;
+    }
+    case IDM_BASIC_SEGTHREADS: {
+        bool ok = false;
+        std::wstring v = ShowInputDialog(hwnd_, L"修改分片同时下载数", L"每个任务同时下载分片数（1-64）：", std::to_wstring(opts_.segmentThreads), false, &ok);
+        if (ok) {
+            int n = _wtoi(TrimW(v).c_str());
+            if (n < 1) n = 1; if (n > 64) n = 64;
+            opts_.segmentThreads = n;
+            int updated = 0;
+            for (auto& q : queue_) {
+                if (q->State() == TaskState::Waiting) {
+                    q->SetSegmentThreads(n);
+                    ++updated;
+                }
+            }
+            for (auto& q : failed_) {
+                if (q->State() == TaskState::Failed) {
+                    q->SetSegmentThreads(n);
+                    ++updated;
+                }
+            }
+            UpdateAria2Concurrency();
+            Logger::Inst().Line(L"分片同时下载数已修改为：" + std::to_wstring(n) +
+                (updated > 0 ? L"，等待任务已同步" : L""));
         }
         break;
     }

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 // M3U8_Rewrite 插件原生接口（v2）
 // 易语言旧版增强接口是 EasyLanguage 对象/虚表 ABI，重制版的 32 位宿主
 // 不再复刻该对象布局；新插件通过下面的纯 C 接口与宿主交互。
@@ -17,7 +17,7 @@ typedef struct M3U8HostApi {
     // 返回 1 表示已提交。
     int (__stdcall* add_task)(const char* url, const char* name, const char* headers);
 
-    const char* (__stdcall* get_version)();  // 主程序版本，如 "0.0.35"
+    const char* (__stdcall* get_version)();  // 主程序版本，如 "0.0.36"
     const char* (__stdcall* get_proxy)();    // 当前代理，空串表示直连
 
     // 注册插件菜单项；id 为插件自定义编号（<=0 时由宿主分配）。

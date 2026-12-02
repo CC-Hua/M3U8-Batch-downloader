@@ -78,6 +78,7 @@ private:
     bool PromptVariantSelection(const std::shared_ptr<DownloadTask>& t);
     void UpdateOptionFromMenu(int id);
     void RebuildTaskOptions();
+    void UpdateAria2Concurrency();
     void OnTimer();
     LRESULT OnNotify(LPNMHDR hdr);
     void OnDropFiles(HDROP drop);

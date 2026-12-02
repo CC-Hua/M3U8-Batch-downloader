@@ -13,6 +13,9 @@ public:
     void StopFast();
     bool Available() const { return available_.load(); }
     int Port() const { return port_; }
+    // aria2 的 max-concurrent-downloads 是全局队列上限；分片并发设置变化时同步调整，
+    // 避免分片线程数被旧的 8 路上限截断。
+    void SetMaxConcurrentDownloads(int n);
 
     bool Download(const std::wstring& url,
                   const std::wstring& fullPath,
@@ -37,5 +40,6 @@ private:
     DWORD processId_ = 0;
     int port_ = 0;
     std::atomic<bool> available_{ false };
+    std::atomic<int> maxConcurrent_{ 8 };
     Mutex mu_;
 };

@@ -94,6 +94,7 @@ public:
     std::wstring KeyHex() const;
     void SetOutputDir(const std::wstring& dir);
     void SetPostConfig(bool enabled, bool onlyAfterAll, const std::wstring& command);
+    void SetSegmentThreads(int n);
     void MarkDone(const std::wstring& msg);
     bool IsFailed() const { return State() == TaskState::Failed; }
     bool IsDone() const { return State() == TaskState::Done; }

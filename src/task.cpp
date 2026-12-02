@@ -268,6 +268,12 @@ void DownloadTask::SetPostConfig(bool enabled, bool onlyAfterAll, const std::wst
     opt_.postOnlyAfterAll = onlyAfterAll;
     opt_.postCommand = command;
 }
+void DownloadTask::SetSegmentThreads(int n) {
+    Guard lk(mu_);
+    TaskState s = State();
+    if (s != TaskState::Waiting && s != TaskState::Failed && s != TaskState::Canceled) return;
+    opt_.segmentThreads = std::max(1, std::min(n, 64));
+}
 void DownloadTask::MarkDone(const std::wstring& msg) {
     SetMessage(msg);
     SetState(TaskState::Done);

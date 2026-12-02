@@ -94,7 +94,7 @@ bool Aria2Client::StartOnPort(int port, std::wstring& err) {
     rpcUrl_ = L"http://127.0.0.1:" + std::to_wstring(port) + L"/jsonrpc";
     std::wstring cmd = QuotePath(exe) + L" --conf-path=" + QuotePath(conf) +
         L" --enable-rpc=true --rpc-listen-all=false --rpc-listen-port=" + std::to_wstring(port) +
-        L" --max-concurrent-downloads=8 --stop-with-process=" + std::to_wstring(GetCurrentProcessId());
+        L" --max-concurrent-downloads=" + std::to_wstring(maxConcurrent_.load()) + L" --stop-with-process=" + std::to_wstring(GetCurrentProcessId());
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -153,6 +153,18 @@ bool Aria2Client::Start(const std::wstring& exeDir) {
     available_ = false;
     Logger::Inst().Line(L"aria2c 启动失败，使用内置下载" + (err.empty() ? L"" : L"：" + err));
     return false;
+}
+
+void Aria2Client::SetMaxConcurrentDownloads(int n) {
+    n = std::max(1, std::min(n, 256));
+    maxConcurrent_ = n;
+    if (!available_.load()) return;
+    std::string body;
+    std::wstring err;
+    std::string params = "[{\"max-concurrent-downloads\":\"" + std::to_string(n) + "\"}]";
+    if (!Call("aria2.changeGlobalOption", params, body, err)) {
+        Logger::Inst().Line(L"aria2 并发参数更新失败：" + err);
+    }
 }
 
 bool Aria2Client::ForceRemove(const std::wstring& gid) {
