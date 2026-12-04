@@ -1,10 +1,10 @@
-# M3U8 批量下载器 重制版 CCHua v0.0.36
+# M3U8 批量下载器 重制版 CCHua v0.0.37
 
 按 `M3U8 V1.4.8 0508.exe` 的 IDA/Ghidra 反编译结果重写的 C++17 / Win32 替代实现。
 不依赖 .NET、Python 或 VC++ 运行库；主程序为 64 位静态链接 exe。
 
 当前窗口标题：`M3U8批量下载器_重制版_CCHua`。
-当前版本：`v0.0.36`；按约定每次修改递增，每段 0-99，满 100 进位。
+当前版本：`v0.0.37`；按约定每次修改递增，每段 0-99，满 100 进位。
 
 程序内“更新日志”窗口与 `CHANGELOG.md` 只保留“重制版与原版的对齐度”和“重制版新增的功能介绍”两章；后续更新日志由用户安排。本 README 下方版本记录为历史开发归档，不再作为程序更新日志。
 
@@ -12,7 +12,7 @@
 
 ```text
 dist/
-  M3U8_Rewrite_v0.0.36.exe   主程序
+  M3U8_Rewrite_v0.0.37.exe   主程序
   plugin_host.exe            32 位插件宿主（加载 .dxy 插件，必须与主程序同级）
   ffmpeg.exe                合并 MP4/FLV 所需（原版同款 FFmpeg N-94813，约 11.4 MB）
   aria2c.exe                原版同款 aria2 1.37.0（约 5.4 MB）
@@ -26,8 +26,8 @@ dist/
   文档与截图/               说明文档与发布截图（独立存放，不在 release.zip 内）
 ```
 
-发布包 `M3U8_Rewrite_v0.0.36_release.zip` 只包含程序与运行依赖，不含说明文档和截图。
-直接运行 `M3U8_Rewrite_v0.0.36.exe` 即可。首次运行会在 exe 目录补全 `Cache`、`output`、`plugin` 和备份文件。
+发布包 `M3U8_Rewrite_v0.0.37_release.zip` 只包含程序与运行依赖，不含说明文档和截图。
+直接运行 `M3U8_Rewrite_v0.0.37.exe` 即可。首次运行会在 exe 目录补全 `Cache`、`output`、`plugin` 和备份文件。
 若要换目录，整个 `dist` 一起复制，`ffmpeg.exe` / `aria2c.exe` 必须与主程序同级。
 
 ## 依赖结论
@@ -35,6 +35,13 @@ dist/
 - 主程序启动、M3U8 解析、HTTP 接口**不依赖 `aria2c.exe`**；分片下载默认优先调用同目录 `aria2c.exe` 的 JSON-RPC，找不到或异常时自动回退内置 WinHTTP。
 - `ffmpeg.exe` **仅在合并 MP4/FLV 时调用**；找不到时会回退为原始 TS 合并，TS/RAW 模式不需要它。
 - `ffmpeg.exe` / `aria2c.exe` 使用原版同款组件，未做二次修改。
+
+## v0.0.37 高 DPI 适配
+
+- 移除固定的 96 DPI 和 `SetProcessDPIAware()`，改由 manifest 的 Per-Monitor V2 生效。
+- 主窗口初始尺寸、最小尺寸、字体和布局全部按实际显示器 DPI 计算；新增 `WM_DPICHANGED`，跨显示器拖动时重建字体并重新布局。
+- 输入框、插件列表、更新日志、码流选择、后置处理、协议头/代理、合并助手等二级窗口统一使用父窗口 DPI 创建字体并缩放坐标。
+- 修复高 DPI 下内容字体过小，以及开启兼容性“替代高 DPI 缩放行为”后菜单与内容比例不一致的问题；该兼容性选项应保持关闭。
 
 ## v0.0.36 修改记录
 
@@ -508,7 +515,7 @@ cd "E:\CCHua\Downloads\Ai Work\DouBao\M3U8_Rewrite"
 .\build\build.ps1
 ```
 
-产物在 `dist\M3U8_Rewrite_v0.0.36.exe`。
+产物在 `dist\M3U8_Rewrite_v0.0.37.exe`。
 
 ## 已做验证
 
@@ -592,6 +599,7 @@ cd "E:\CCHua\Downloads\Ai Work\DouBao\M3U8_Rewrite"
 ## 来源与边界
 
 原版为易语言 5.x 静态编译，无法从 exe 还原原始 `.e`。本工程是按反编译函数、字符串、资源、UI 取证和 HTTP 协议重写的独立实现，不包含原版源码。
+
 
 
 

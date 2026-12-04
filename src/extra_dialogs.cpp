@@ -17,13 +17,8 @@ struct ProxyCtx {
     HWND edit = nullptr;
 };
 
-static HFONT MakeDialogFont(int pointSize) {
-    HDC dc = GetDC(nullptr);
-    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
-    if (dc) ReleaseDC(nullptr, dc);
-    return CreateFontW(-MulDiv(pointSize, dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+static HFONT MakeDialogFont(int pointSize, UINT dpi) {
+    return CreateDpiFont(pointSize, dpi);
 }
 
 static std::wstring QueryIEProxy() {
@@ -115,7 +110,9 @@ bool ShowProxySettingsDialog(HWND parent, HINSTANCE inst, HFONT font, std::wstri
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    RECT rc{ 0, 0, 380, 120 };
+    UINT dpi = GetDpiForWindowCompat(parent);
+    auto S = [&](int v) { return ScaleForDpi(v, dpi); };
+    RECT rc{ 0, 0, S(380), S(120) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     int x = 0, y = 0;
@@ -133,10 +130,7 @@ bool ShowProxySettingsDialog(HWND parent, HINSTANCE inst, HFONT font, std::wstri
         x, y, w, h, parent, nullptr, inst, &ctx);
     if (!dlg) return false;
 
-    HFONT f = MakeDialogFont(9);
-    HDC dc = GetDC(dlg);
-    int dpi = dc ? GetDeviceCaps(dc, LOGPIXELSY) : 96;
-    if (dc) ReleaseDC(dlg, dc);
+    HFONT f = MakeDialogFont(9, dpi);
     auto fontFor = [&](HWND c) {
         if (c) {
             SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT)), TRUE);
@@ -144,17 +138,16 @@ bool ShowProxySettingsDialog(HWND parent, HINSTANCE inst, HFONT font, std::wstri
     };
 
     HWND label = CreateWindowExW(0, L"STATIC", L"IP：", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE,
-        8, 24, 40, 32, dlg, nullptr, inst, nullptr);
+        S(8), S(24), S(40), S(32), dlg, nullptr, inst, nullptr);
     HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-        56, 24, 304, 32, dlg, (HMENU)(INT_PTR)kProxyEdit, inst, nullptr);
+        S(56), S(24), S(304), S(32), dlg, (HMENU)(INT_PTR)kProxyEdit, inst, nullptr);
     HWND clear = CreateWindowExW(0, L"BUTTON", L"清空", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        5, 83, 80, 32, dlg, (HMENU)(INT_PTR)kProxyClear, inst, nullptr);
+        S(5), S(83), S(80), S(32), dlg, (HMENU)(INT_PTR)kProxyClear, inst, nullptr);
     HWND ie = CreateWindowExW(0, L"BUTTON", L"获取IE代理", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-        84, 83, 80, 32, dlg, (HMENU)(INT_PTR)kProxyIE, inst, nullptr);
+        S(84), S(83), S(80), S(32), dlg, (HMENU)(INT_PTR)kProxyIE, inst, nullptr);
     HWND save = CreateWindowExW(0, L"BUTTON", L"保存", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-        288, 83, 80, 32, dlg, (HMENU)(INT_PTR)kProxySave, inst, nullptr);
+        S(288), S(83), S(80), S(32), dlg, (HMENU)(INT_PTR)kProxySave, inst, nullptr);
     for (HWND c : { label, edit, clear, ie, save }) fontFor(c);
-    (void)dpi;
     ctx.edit = edit;
     SetWindowTextW(edit, ctx.value.c_str());
     SendMessageW(edit, EM_SETSEL, 0, -1);
@@ -209,7 +202,10 @@ static LRESULT CALLBACK SponsorDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp)
             HGDIOBJ old = SelectObject(mem, ctx->bmp);
             BITMAP bm{};
             GetObjectW(ctx->bmp, sizeof(bm), &bm);
-            BitBlt(dc, 0, 0, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
+            if (bm.bmWidth > 0 && bm.bmHeight > 0) {
+                SetStretchBltMode(dc, HALFTONE);
+                StretchBlt(dc, 0, 0, rc.right, rc.bottom, mem, 0, 0, bm.bmWidth, bm.bmHeight, SRCCOPY);
+            }
             SelectObject(mem, old);
             DeleteDC(mem);
         }
@@ -250,7 +246,8 @@ void ShowSponsorDialog(HWND parent, HINSTANCE inst, HFONT font) {
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    RECT rc{ 0, 0, 488, 283 };
+    UINT dpi = GetDpiForWindowCompat(parent);
+    RECT rc{ 0, 0, ScaleForDpi(488, dpi), ScaleForDpi(283, dpi) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     int x = 0, y = 0;
@@ -399,8 +396,10 @@ static std::wstring PromptHeaderText(HWND parent, HINSTANCE inst, const std::wst
         RegisterClassExW(&wc);
         registered = true;
     }
-    HFONT f = MakeDialogFont(9);
-    int clientW = 330, clientH = 112;
+    UINT dpi = GetDpiForWindowCompat(parent);
+    auto S = [&](int v) { return ScaleForDpi(v, dpi); };
+    HFONT f = MakeDialogFont(9, dpi);
+    int clientW = S(330), clientH = S(112);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     RECT wr{ 0, 0, clientW, clientH };
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -415,14 +414,14 @@ static std::wstring PromptHeaderText(HWND parent, HINSTANCE inst, const std::wst
         style, x, y, wndW, wndH, parent, nullptr, inst, &ctx);
     if (!dlg) { if (f) DeleteObject(f); return L""; }
     HWND lab = CreateWindowExW(0, L"STATIC", label.c_str(), WS_CHILD | WS_VISIBLE,
-        12, 14, clientW - 24, 20, dlg, nullptr, nullptr, nullptr);
+        S(12), S(14), clientW - S(24), S(20), dlg, nullptr, nullptr, nullptr);
     ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial.c_str(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-        12, 40, clientW - 24, 26, dlg, (HMENU)100, nullptr, nullptr);
+        S(12), S(40), clientW - S(24), S(26), dlg, (HMENU)100, nullptr, nullptr);
     HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        clientW - 164, 76, 72, 28, dlg, (HMENU)IDOK, nullptr, nullptr);
+        clientW - S(164), S(76), S(72), S(28), dlg, (HMENU)IDOK, nullptr, nullptr);
     HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        clientW - 84, 76, 72, 28, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+        clientW - S(84), S(76), S(72), S(28), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
     for (HWND c : { lab, ctx.edit, ok, cancel }) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
     EnableWindow(parent, FALSE);
     ShowWindow(dlg, SW_SHOW);
@@ -453,6 +452,7 @@ struct HeaderCtx {
     HWND keep = nullptr;
     HWND combo = nullptr;
     HFONT font = nullptr;
+    UINT dpi = 96;
 };
 
 static void RefreshHeaderCombo(HeaderCtx& ctx) {
@@ -513,7 +513,7 @@ static LRESULT CALLBACK HeaderDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
     case WM_MEASUREITEM: {
         auto mis = (MEASUREITEMSTRUCT*)lp;
         if (ctx && mis && mis->CtlID == kHeaderCombo) {
-            mis->itemHeight = 20;
+            mis->itemHeight = (UINT)ScaleForDpi(20, ctx->dpi);
             return TRUE;
         }
         break;
@@ -533,15 +533,15 @@ static LRESULT CALLBACK HeaderDlgProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
             int y = (dis->rcItem.top + dis->rcItem.bottom) / 2;
             HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
             HGDIOBJ old = SelectObject(dis->hDC, pen);
-            MoveToEx(dis->hDC, dis->rcItem.left + 6, y, nullptr);
-            LineTo(dis->hDC, dis->rcItem.right - 6, y);
+            MoveToEx(dis->hDC, dis->rcItem.left + ScaleForDpi(6, ctx->dpi), y, nullptr);
+            LineTo(dis->hDC, dis->rcItem.right - ScaleForDpi(6, ctx->dpi), y);
             SelectObject(dis->hDC, old);
             DeleteObject(pen);
         } else {
             SetBkMode(dis->hDC, TRANSPARENT);
             SetTextColor(dis->hDC, GetSysColor(selected ? COLOR_HIGHLIGHTTEXT : COLOR_WINDOWTEXT));
             RECT r = dis->rcItem;
-            r.left += 4;
+            r.left += ScaleForDpi(4, ctx->dpi);
             DrawTextW(dis->hDC, text, -1, &r, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
         }
         return TRUE;
@@ -615,8 +615,10 @@ bool ShowHeadersEditorDialog(HWND parent, HINSTANCE inst, HFONT font,
         RegisterClassExW(&wc);
         registered = true;
     }
-    HFONT f = MakeDialogFont(9);
-    int clientW = 374, clientH = 225;
+    UINT dpi = GetDpiForWindowCompat(parent);
+    auto S = [&](int v) { return ScaleForDpi(v, dpi); };
+    HFONT f = MakeDialogFont(9, dpi);
+    int clientW = S(374), clientH = S(225);
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX |
         WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     RECT wr{ 0, 0, clientW, clientH };
@@ -631,28 +633,29 @@ bool ShowHeadersEditorDialog(HWND parent, HINSTANCE inst, HFONT font,
     ctx.keepContent = keepContent;
     ctx.presets = presets;
     ctx.font = f;
+    ctx.dpi = dpi;
     HWND dlg = CreateWindowExW(WS_EX_WINDOWEDGE, kHeaderClass, L"填入协议头",
         style, x, y, wndW, wndH, parent, nullptr, inst, &ctx);
     if (!dlg) { if (f) DeleteObject(f); return false; }
 
     ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL,
-        2, 3, 368, 184, dlg, (HMENU)kHeaderEdit, nullptr, nullptr);
+        S(2), S(3), S(368), S(184), dlg, (HMENU)kHeaderEdit, nullptr, nullptr);
     ctx.keep = CreateWindowExW(0, L"BUTTON", L"保留内容？",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-        16, 202, 104, 16, dlg, (HMENU)kHeaderKeep, nullptr, nullptr);
+        S(16), S(202), S(104), S(16), dlg, (HMENU)kHeaderKeep, nullptr, nullptr);
     HWND label = CreateWindowExW(0, L"STATIC", L"预设：", WS_CHILD | WS_VISIBLE | SS_LEFT,
-        136, 202, 48, 16, dlg, (HMENU)140, nullptr, nullptr);
+        S(136), S(202), S(48), S(16), dlg, (HMENU)140, nullptr, nullptr);
     ctx.combo = CreateWindowExW(0, L"COMBOBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
         CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
-        184, 200, 96, 220, dlg, (HMENU)kHeaderCombo, nullptr, nullptr);
+        S(184), S(200), S(96), S(220), dlg, (HMENU)kHeaderCombo, nullptr, nullptr);
     HWND ok = CreateWindowExW(0, L"BUTTON", L"确定",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        288, 194, 72, 32, dlg, (HMENU)kHeaderOk, nullptr, nullptr);
+        S(288), S(194), S(72), S(32), dlg, (HMENU)kHeaderOk, nullptr, nullptr);
     for (HWND c : { ctx.edit, ctx.keep, label, ctx.combo, ok }) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
-    SendMessageW(ctx.combo, CB_SETITEMHEIGHT, (WPARAM)-1, 17);
-    SendMessageW(ctx.combo, CB_SETITEMHEIGHT, 0, 17);
+    SendMessageW(ctx.combo, CB_SETITEMHEIGHT, (WPARAM)-1, S(17));
+    SendMessageW(ctx.combo, CB_SETITEMHEIGHT, 0, S(17));
     SetWindowTextW(ctx.edit, ctx.value.c_str());
     SendMessageW(ctx.keep, BM_SETCHECK, ctx.keepContent ? BST_CHECKED : BST_UNCHECKED, 0);
     RefreshHeaderCombo(ctx);

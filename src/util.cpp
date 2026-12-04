@@ -447,3 +447,33 @@ void SetWindowTextStr(HWND h, const std::wstring& s) { SetWindowTextW(h, s.c_str
 std::wstring GetDlgItemTextStr(HWND h, int id) {
     return GetWindowTextStr(GetDlgItem(h, id));
 }
+
+UINT GetDpiForWindowCompat(HWND hwnd) {
+    typedef UINT(WINAPI* GetDpiForWindowFn)(HWND);
+    static GetDpiForWindowFn fn = (GetDpiForWindowFn)GetProcAddress(
+        GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    if (fn) {
+        UINT dpi = fn(hwnd);
+        if (dpi) return dpi;
+    }
+    HDC dc = GetDC(hwnd);
+    UINT dpi = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSY) : 96;
+    if (dc) ReleaseDC(hwnd, dc);
+    return dpi ? dpi : 96;
+}
+
+UINT GetSystemDpiCompat() {
+    return GetDpiForWindowCompat(nullptr);
+}
+
+int ScaleForDpi(int value, UINT dpi) {
+    if (!dpi) dpi = 96;
+    return MulDiv(value, (int)dpi, 96);
+}
+
+HFONT CreateDpiFont(int pointSize, UINT dpi, int weight) {
+    if (!dpi) dpi = 96;
+    return CreateFontW(-MulDiv(pointSize, (int)dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+}

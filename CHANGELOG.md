@@ -33,4 +33,5 @@
 - 启动不自动读取 `bakup.txt`，退出保留备份，启动先清空 `log.log`。
 - 不比较 aria2/FFmpeg 版本，仅保留组件存在性与启动失败提示。
 - 更新日志内置，并提供 HTTP `/enablelog` 日志开关。
+- 完整 Per-Monitor V2 高 DPI：主窗口和二级窗口按显示器 DPI 缩放，跨屏拖动自动重建字体和布局。
 - 完成后睡眠，以及 `--shutdown-dry-run`、`--shutdown-test` 验证开关。

@@ -84,7 +84,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.36";
+    return L"v0.0.37";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -508,7 +508,6 @@ MainWindow& MainWindow::Inst() {
 
 bool MainWindow::Create(HINSTANCE hInst) {
     inst_ = hInst;
-    SetProcessDPIAware();
     INITCOMMONCONTROLSEX icc{ sizeof(INITCOMMONCONTROLSEX), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES };
     InitCommonControlsEx(&icc);
     bgBrush_ = CreateSolidBrush(RGB(240, 240, 240));
@@ -541,11 +540,11 @@ bool MainWindow::Create(HINSTANCE hInst) {
     wc.hIconSm = wc.hIcon;
     if (!RegisterClassExW(&wc)) return false;
 
-    // 原版是易语言固定像素布局：在 125% DPI 下窗口仍是 463x551。
-    // 这里固定按 96 DPI 绘制，保持和原版完全一致的物理尺寸，不做 DPI 放大。
-    dpi_ = 96;
+    // 按当前显示器 DPI 绘制：manifest 已声明 PerMonitorV2，窗口尺寸、字体和布局
+    // 都从实际 DPI 计算，不能固定 96 DPI，否则 200%/300% 下内容会明显偏小。
+    dpi_ = (int)GetSystemDpiCompat();
 
-    RECT rc{ 0, 0, BASE_W, BASE_H };
+    RECT rc{ 0, 0, DpiScale(BASE_W, dpi_), DpiScale(BASE_H, dpi_) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
     DWORD exStyle = WS_EX_APPWINDOW;
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
@@ -554,6 +553,19 @@ bool MainWindow::Create(HINSTANCE hInst) {
     int y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
     hwnd_ = CreateWindowExW(exStyle, kMainClass, L"M3U8批量下载器_重制版_CCHua", style, x, y, w, h, nullptr, nullptr, inst_, this);
     if (!hwnd_) return false;
+
+    // 多显示器下窗口实际所在显示器可能不是主屏；以窗口 DPI 为准。
+    UINT actualDpi = GetDpiForWindowCompat(hwnd_);
+    if (actualDpi && (int)actualDpi != dpi_) {
+        dpi_ = (int)actualDpi;
+        RECT clientRect{ 0, 0, DpiScale(BASE_W, dpi_), DpiScale(BASE_H, dpi_) };
+        AdjustWindowRectEx(&clientRect, style, FALSE, exStyle);
+        RECT current{};
+        GetWindowRect(hwnd_, &current);
+        SetWindowPos(hwnd_, nullptr, current.left, current.top,
+            clientRect.right - clientRect.left, clientRect.bottom - clientRect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     CreateControls();
     InitNativeMenu();
     Layout();
@@ -794,19 +806,11 @@ void MainWindow::Layout() {
     M(hName_, 74, 30, editW, 28);
     M(hAdd_, addX, 0, 64, 58);
 
-    auto HeaderHeight = [&](HWND list) {
-        HWND header = ListView_GetHeader(list);
-        if (!header) return 0;
-        RECT hr{}; GetWindowRect(header, &hr);
-        return (int)(hr.bottom - hr.top);
-    };
-
     int detailTop = lh - 213;
     if (detailTop < 278) detailTop = 278;
     int buttonsY = detailTop - 36;
     int queueH = std::max(60, buttonsY - LIST_Y - 4);
     int listW = lw - 16;
-    int queueHeaderH = HeaderHeight(hQueue_);
     M(hQueue_, 8, LIST_Y, listW, queueH);
     M(hFailQueue_, 8, LIST_Y, listW, queueH);
     // 队列/失败队列的纵向滚动条常驻显示，不随内容多少自动隐藏；
@@ -965,12 +969,24 @@ void MainWindow::OnScrollBar(HWND bar, int code, int pos) {
 }
 
 void MainWindow::ApplyFonts() {
+    HFONT oldFont = font_;
+    HFONT oldBold = fontBold_;
+    HFONT oldSmall = fontSmall_;
+    HFONT oldFrag = fontFrag_;
+    HFONT oldGroup = fontGroup_;
+
     int h = -MulDiv(11, dpi_, 72);
-    font_ = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    fontBold_ = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    fontSmall_ = CreateFontW(-MulDiv(10, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    fontFrag_ = CreateFontW(-MulDiv(10, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    fontGroup_ = CreateFontW(-MulDiv(13, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    HFONT newFont = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    HFONT newBold = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    HFONT newSmall = CreateFontW(-MulDiv(10, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    HFONT newFrag = CreateFontW(-MulDiv(10, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    HFONT newGroup = CreateFontW(-MulDiv(13, dpi_, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    if (newFont) font_ = newFont;
+    if (newBold) fontBold_ = newBold;
+    if (newSmall) fontSmall_ = newSmall;
+    if (newFrag) fontFrag_ = newFrag;
+    if (newGroup) fontGroup_ = newGroup;
+
     EnumChildWindows(hwnd_, [](HWND h, LPARAM lp) -> BOOL {
         SendMessageW(h, WM_SETFONT, (WPARAM)lp, TRUE);
         return TRUE;
@@ -986,6 +1002,13 @@ void MainWindow::ApplyFonts() {
         HWND header = ListView_GetHeader(list);
         if (header) InvalidateRect(header, nullptr, TRUE);
     }
+    if (hwnd_) DrawMenuBar(hwnd_);
+
+    if (oldFont && oldFont != font_) DeleteObject(oldFont);
+    if (oldBold && oldBold != fontBold_) DeleteObject(oldBold);
+    if (oldSmall && oldSmall != fontSmall_) DeleteObject(oldSmall);
+    if (oldFrag && oldFrag != fontFrag_) DeleteObject(oldFrag);
+    if (oldGroup && oldGroup != fontGroup_) DeleteObject(oldGroup);
 }
 void MainWindow::InitMenus() {}
 
@@ -1723,6 +1746,21 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         Layout();
         InvalidateRect(h, nullptr, FALSE);
         return 0;
+    case WM_DPICHANGED: {
+        int newDpi = (int)HIWORD(wp);
+        if (newDpi > 0) dpi_ = newDpi;
+        ApplyFonts();
+        if (lp) {
+            RECT* suggested = (RECT*)lp;
+            SetWindowPos(h, nullptr, suggested->left, suggested->top,
+                suggested->right - suggested->left, suggested->bottom - suggested->top,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        Layout();
+        DrawMenuBar(h);
+        InvalidateRect(h, nullptr, TRUE);
+        return 0;
+    }
     case WM_TIMER:
         if (wp == TIMER_ID) OnTimer();
         else if (wp == HOVER_TIMER_ID) OnHoverTimer();
@@ -1904,7 +1942,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_GETMINMAXINFO: {
         auto mmi = (MINMAXINFO*)lp;
-        RECT rc{ 0, 0, BASE_W, BASE_H };
+        RECT rc{ 0, 0, DpiScale(BASE_W, dpi_), DpiScale(BASE_H, dpi_) };
         DWORD style = (DWORD)GetWindowLongPtrW(h, GWL_STYLE);
         DWORD ex = (DWORD)GetWindowLongPtrW(h, GWL_EXSTYLE);
         AdjustWindowRectEx(&rc, style, FALSE, ex);
@@ -2374,6 +2412,7 @@ static std::wstring BuiltinUpdateLogText() {
         L"- 启动不自动读取 bakup.txt，退出保留备份，启动先清空 log.log。\r\n"
         L"- 不比较 aria2/FFmpeg 版本，仅保留组件存在性与启动失败提示。\r\n"
         L"- 更新日志内置，并提供 HTTP /enablelog 日志开关。\r\n"
+        L"- 完整 Per-Monitor V2 高 DPI：主窗口和二级窗口按显示器 DPI 缩放，跨屏拖动自动重建字体和布局。\r\n"
         L"- 完成后睡眠，以及 --shutdown-dry-run、--shutdown-test 验证开关。\r\n";
 }
 
@@ -2391,13 +2430,9 @@ void MainWindow::ShowUpdateLogDialog() {
         RegisterClassExW(&wc);
         registered = true;
     }
-    static HFONT dlgFont = nullptr;
-    if (!dlgFont) {
-        dlgFont = CreateFontW(-MulDiv(10, 96, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    }
-    int clientW = 520, clientH = 400;
+    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    HFONT dlgFont = CreateDpiFont(10, dpi);
+    int clientW = ScaleForDpi(520, dpi), clientH = ScaleForDpi(400, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     RECT wr{ 0, 0, clientW, clientH };
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -2409,13 +2444,14 @@ void MainWindow::ShowUpdateLogDialog() {
     UpdateLogDlgCtx ctx;
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"M3U8UpdateLogWindow", L"更新日志",
         style, x, y, wndW, wndH, hwnd_, nullptr, GetModuleHandleW(nullptr), &ctx);
-    if (!dlg) return;
+    if (!dlg) { if (dlgFont) DeleteObject(dlgFont); return; }
     HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
-        12, 12, clientW - 24, clientH - 56, dlg, (HMENU)1300, nullptr, nullptr);
+        ScaleForDpi(12, dpi), ScaleForDpi(12, dpi), clientW - ScaleForDpi(24, dpi), clientH - ScaleForDpi(56, dpi), dlg, (HMENU)1300, nullptr, nullptr);
     HWND close = CreateWindowExW(0, L"BUTTON", L"关闭",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        clientW - 12 - 88, clientH - 12 - 32, 88, 32, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+        clientW - ScaleForDpi(12 + 88, dpi), clientH - ScaleForDpi(12 + 32, dpi),
+        ScaleForDpi(88, dpi), ScaleForDpi(32, dpi), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
     for (HWND c : { edit, close }) SendMessageW(c, WM_SETFONT, (WPARAM)dlgFont, TRUE);
     std::wstring editText;
     editText.reserve(text.size() + 2);
@@ -2437,6 +2473,7 @@ void MainWindow::ShowUpdateLogDialog() {
         }
     }
     if (IsWindow(dlg)) DestroyWindow(dlg);
+    if (dlgFont) DeleteObject(dlgFont);
     EnableWindow(hwnd_, TRUE);
     SetForegroundWindow(hwnd_);
 }
@@ -2668,15 +2705,13 @@ void MainWindow::ShowPluginDialog() {
         RegisterClassExW(&wc);
         registered = true;
     }
-    static HFONT pluginFont = nullptr;
-    if (!pluginFont) {
-        pluginFont = CreateFontW(-MulDiv(9, 96, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    }
+    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    HFONT pluginFont = CreateDpiFont(9, dpi);
     std::wstring dir = JoinPath(GetExeDir(), L"plugin");
     EnsureDir(dir);
     // 原版插件窗口为 250×401、标题“插件列表”，上方菜单、下方插件信息。
     // 客户区取 244×367，加上 WS_CAPTION/边框后外框约 250×401。
-    int clientW = 244, clientH = 367;
+    int clientW = ScaleForDpi(244, dpi), clientH = ScaleForDpi(367, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     RECT wr{ 0, 0, clientW, clientH };
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -2688,15 +2723,22 @@ void MainWindow::ShowPluginDialog() {
     PluginDlgCtx ctx;
     ctx.owner = this;
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, kPluginClass, L"插件列表", style, x, y, wndW, wndH, hwnd_, nullptr, GetModuleHandleW(nullptr), &ctx);
-    if (!dlg) return;
+    if (!dlg) { if (pluginFont) DeleteObject(pluginFont); return; }
 
-    HWND hMenu = CreateWindowExW(0, L"BUTTON", L"菜单", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 8, 8, clientW - 16, 24, dlg, (HMENU)1204, nullptr, nullptr);
-    HWND hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, 8, 38, clientW - 16, 150, dlg, (HMENU)1200, nullptr, nullptr);
-    HWND hInfoLabel = CreateWindowExW(0, L"STATIC", L"插件信息", WS_CHILD | WS_VISIBLE, 8, 194, clientW - 16, 16, dlg, nullptr, nullptr, nullptr);
-    HWND hInfo = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | WS_VSCROLL, 8, 212, clientW - 16, 110, dlg, (HMENU)1203, nullptr, nullptr);
-    HWND hReload = CreateWindowExW(0, L"BUTTON", L"重载", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 8, clientH - 32, 62, 24, dlg, (HMENU)1201, nullptr, nullptr);
-    HWND hOpen = CreateWindowExW(0, L"BUTTON", L"目录", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 78, clientH - 32, 62, 24, dlg, (HMENU)1202, nullptr, nullptr);
-    HWND hClose = CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 148, clientH - 32, clientW - 156, 24, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+    HWND hMenu = CreateWindowExW(0, L"BUTTON", L"菜单", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        ScaleForDpi(8, dpi), ScaleForDpi(8, dpi), clientW - ScaleForDpi(16, dpi), ScaleForDpi(24, dpi), dlg, (HMENU)1204, nullptr, nullptr);
+    HWND hList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+        ScaleForDpi(8, dpi), ScaleForDpi(38, dpi), clientW - ScaleForDpi(16, dpi), ScaleForDpi(150, dpi), dlg, (HMENU)1200, nullptr, nullptr);
+    HWND hInfoLabel = CreateWindowExW(0, L"STATIC", L"插件信息", WS_CHILD | WS_VISIBLE,
+        ScaleForDpi(8, dpi), ScaleForDpi(194, dpi), clientW - ScaleForDpi(16, dpi), ScaleForDpi(16, dpi), dlg, nullptr, nullptr, nullptr);
+    HWND hInfo = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
+        ScaleForDpi(8, dpi), ScaleForDpi(212, dpi), clientW - ScaleForDpi(16, dpi), ScaleForDpi(110, dpi), dlg, (HMENU)1203, nullptr, nullptr);
+    HWND hReload = CreateWindowExW(0, L"BUTTON", L"重载", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        ScaleForDpi(8, dpi), clientH - ScaleForDpi(32, dpi), ScaleForDpi(62, dpi), ScaleForDpi(24, dpi), dlg, (HMENU)1201, nullptr, nullptr);
+    HWND hOpen = CreateWindowExW(0, L"BUTTON", L"目录", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        ScaleForDpi(78, dpi), clientH - ScaleForDpi(32, dpi), ScaleForDpi(62, dpi), ScaleForDpi(24, dpi), dlg, (HMENU)1202, nullptr, nullptr);
+    HWND hClose = CreateWindowExW(0, L"BUTTON", L"关闭", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        ScaleForDpi(148, dpi), clientH - ScaleForDpi(32, dpi), clientW - ScaleForDpi(156, dpi), ScaleForDpi(24, dpi), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
     for (HWND c : { hMenu, hList, hInfoLabel, hInfo, hReload, hOpen, hClose }) {
         SendMessageW(c, WM_SETFONT, (WPARAM)pluginFont, TRUE);
     }
@@ -2704,7 +2746,7 @@ void MainWindow::ShowPluginDialog() {
     LVCOLUMNW col{};
     col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
     col.pszText = const_cast<wchar_t*>(L"插件列表");
-    col.cx = clientW - 22;
+    col.cx = clientW - ScaleForDpi(22, dpi);
     col.iSubItem = 0;
     ListView_InsertColumn(hList, 0, &col);
     PopulatePluginDialog(dlg);
@@ -2718,6 +2760,8 @@ void MainWindow::ShowPluginDialog() {
             DispatchMessageW(&msg);
         }
     }
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    if (pluginFont) DeleteObject(pluginFont);
     EnableWindow(hwnd_, TRUE);
     SetForegroundWindow(hwnd_);
 }
@@ -2833,7 +2877,9 @@ void MainWindow::ShowPostProcessDialog() {
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    RECT rc{ 0, 0, 488, 196 };
+    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    auto S = [&](int v) { return ScaleForDpi(v, dpi); };
+    RECT rc{ 0, 0, S(488), S(196) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
     RECT owner{};
@@ -2846,14 +2892,14 @@ void MainWindow::ShowPostProcessDialog() {
 
     HFONT font = font_;
     auto mkText = [&](const wchar_t* cls, const wchar_t* text, DWORD st, int cx, int cy, int cw, int ch, int id) {
-        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | st, cx, cy, cw, ch, dlg, (HMENU)(INT_PTR)id, inst_, nullptr);
+        HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | st, S(cx), S(cy), S(cw), S(ch), dlg, (HMENU)(INT_PTR)id, inst_, nullptr);
         if (font) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
         return c;
     };
 
     mkText(L"STATIC", L"命令：", SS_LEFT, 10, 16, 46, 20, 110);
     HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", ctx.command.c_str(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 58, 10, 418, 26, dlg, (HMENU)kPostEdit, inst_, nullptr);
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, S(58), S(10), S(418), S(26), dlg, (HMENU)kPostEdit, inst_, nullptr);
     if (font) SendMessageW(edit, WM_SETFONT, (WPARAM)font, TRUE);
 
     mkText(L"BUTTON", L"预设替换", BS_GROUPBOX, 8, 42, 472, 74, 0);
@@ -3411,25 +3457,26 @@ static std::wstring ShowInputDialog(HWND parent, const wchar_t* title, const wch
         RegisterClassExW(&wc);
         registered = true;
     }
-    static HFONT dialogFont = nullptr;
-    if (!dialogFont) {
-        dialogFont = CreateFontW(-MulDiv(10, 96, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
-    }
+    UINT dpi = GetDpiForWindowCompat(parent);
+    HFONT dialogFont = CreateDpiFont(10, dpi);
     InputCtx ctx;
     ctx.multiline = multiline;
-    int w = 500;
+    int w = ScaleForDpi(500, dpi);
     HDC screen = GetDC(nullptr);
-    HGDIOBJ oldFont = SelectObject(screen, dialogFont);
-    RECT lr{ 0, 0, w - 24, 0 };
-    DrawTextW(screen, label, -1, &lr, DT_CALCRECT | DT_WORDBREAK);
-    SelectObject(screen, oldFont);
-    ReleaseDC(nullptr, screen);
-    int labelH = std::max(20, (int)lr.bottom);
-    int editY = 10 + labelH + 10;
-    int editH = multiline ? 150 : 26;
-    int buttonH = 28;
-    int clientH = editY + editH + 14 + buttonH + 14;
-    int buttonY = editY + editH + 14;
+    HGDIOBJ oldFont = nullptr;
+    if (screen) oldFont = SelectObject(screen, dialogFont);
+    RECT lr{ 0, 0, w - ScaleForDpi(24, dpi), 0 };
+    if (screen) DrawTextW(screen, label, -1, &lr, DT_CALCRECT | DT_WORDBREAK);
+    if (screen) {
+        SelectObject(screen, oldFont);
+        ReleaseDC(nullptr, screen);
+    }
+    int labelH = std::max(ScaleForDpi(20, dpi), (int)lr.bottom);
+    int editY = ScaleForDpi(10, dpi) + labelH + ScaleForDpi(10, dpi);
+    int editH = multiline ? ScaleForDpi(150, dpi) : ScaleForDpi(26, dpi);
+    int buttonH = ScaleForDpi(28, dpi);
+    int clientH = editY + editH + ScaleForDpi(14, dpi) + buttonH + ScaleForDpi(14, dpi);
+    int buttonY = editY + editH + ScaleForDpi(14, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     RECT wr{ 0, 0, w, clientH };
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -3439,11 +3486,15 @@ static std::wstring ShowInputDialog(HWND parent, const wchar_t* title, const wch
     int x = pr.left + ((pr.right - pr.left) - wndW) / 2;
     int y = pr.top + ((pr.bottom - pr.top) - wndH) / 2;
     HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, kInputClass, title, style, x, y, wndW, wndH, parent, nullptr, GetModuleHandleW(nullptr), &ctx);
-    if (!dlg) return initial;
-    HWND lab = CreateWindowExW(0, L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_LEFT, 12, 10, w - 24, labelH, dlg, nullptr, nullptr, nullptr);
-    ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | (multiline ? (ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL) : ES_AUTOHSCROLL), 12, editY, w - 24, editH, dlg, (HMENU)100, nullptr, nullptr);
-    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, w - 170, buttonY, 72, buttonH, dlg, (HMENU)IDOK, nullptr, nullptr);
-    HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP, w - 90, buttonY, 72, buttonH, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+    if (!dlg) { if (dialogFont) DeleteObject(dialogFont); return initial; }
+    HWND lab = CreateWindowExW(0, L"STATIC", label, WS_CHILD | WS_VISIBLE | SS_LEFT,
+        ScaleForDpi(12, dpi), ScaleForDpi(10, dpi), w - ScaleForDpi(24, dpi), labelH, dlg, nullptr, nullptr, nullptr);
+    ctx.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | (multiline ? (ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL) : ES_AUTOHSCROLL),
+        ScaleForDpi(12, dpi), editY, w - ScaleForDpi(24, dpi), editH, dlg, (HMENU)100, nullptr, nullptr);
+    HWND ok = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        w - ScaleForDpi(170, dpi), buttonY, ScaleForDpi(72, dpi), buttonH, dlg, (HMENU)IDOK, nullptr, nullptr);
+    HWND cancel = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        w - ScaleForDpi(90, dpi), buttonY, ScaleForDpi(72, dpi), buttonH, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
     for (HWND c : { lab, ctx.edit, ok, cancel }) SendMessageW(c, WM_SETFONT, (WPARAM)dialogFont, TRUE);
     EnableWindow(parent, FALSE);
     ShowWindow(dlg, SW_SHOW);
@@ -3454,9 +3505,10 @@ static std::wstring ShowInputDialog(HWND parent, const wchar_t* title, const wch
         if (!IsDialogMessageW(dlg, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
     }
     std::wstring result = ctx.result;
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    if (dialogFont) DeleteObject(dialogFont);
     EnableWindow(parent, TRUE);
     SetForegroundWindow(parent);
-    if (IsWindow(dlg)) DestroyWindow(dlg);
     if (okOut) *okOut = ctx.ok;
     return result;
 }
@@ -3559,8 +3611,9 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
         registered = true;
     }
     VariantDlgCtx ctx;
-    int w = 560;
-    int clientH = 356;
+    UINT dpi = GetDpiForWindowCompat(parent);
+    int w = ScaleForDpi(560, dpi);
+    int clientH = ScaleForDpi(356, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     RECT wr{ 0, 0, w, clientH };
     AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
@@ -3574,18 +3627,19 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
         x, y, wndW, wndH, parent, nullptr, GetModuleHandleW(nullptr), &ctx);
     if (!dlg) return -1;
     HWND lab = CreateWindowExW(0, L"STATIC", L"检测到多码流，请选择要下载的码流：",
-        WS_CHILD | WS_VISIBLE | SS_LEFT, 14, 12, w - 28, 20, dlg, nullptr, nullptr, nullptr);
+        WS_CHILD | WS_VISIBLE | SS_LEFT, ScaleForDpi(14, dpi), ScaleForDpi(12, dpi),
+        w - ScaleForDpi(28, dpi), ScaleForDpi(20, dpi), dlg, nullptr, nullptr, nullptr);
     ctx.list = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-        14, 38, w - 28, 250, dlg, (HMENU)200, nullptr, nullptr);
+        ScaleForDpi(14, dpi), ScaleForDpi(38, dpi), w - ScaleForDpi(28, dpi), ScaleForDpi(250, dpi), dlg, (HMENU)200, nullptr, nullptr);
     for (size_t i = 0; i < variants.size(); ++i) {
         std::wstring line = VariantLabel(variants[i], (int)i);
         SendMessageW(ctx.list, LB_ADDSTRING, 0, (LPARAM)line.c_str());
     }
     HWND okBtn = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        w - 182, 302, 76, 30, dlg, (HMENU)IDOK, nullptr, nullptr);
+        w - ScaleForDpi(182, dpi), ScaleForDpi(302, dpi), ScaleForDpi(76, dpi), ScaleForDpi(30, dpi), dlg, (HMENU)IDOK, nullptr, nullptr);
     HWND cancelBtn = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        w - 96, 302, 76, 30, dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+        w - ScaleForDpi(96, dpi), ScaleForDpi(302, dpi), ScaleForDpi(76, dpi), ScaleForDpi(30, dpi), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
     for (HWND c : { lab, ctx.list, okBtn, cancelBtn }) if (font) SendMessageW(c, WM_SETFONT, (WPARAM)font, TRUE);
     EnableWindow(parent, FALSE);
     ShowWindow(dlg, SW_SHOW);
@@ -3600,5 +3654,8 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
     if (!ctx.ok || ctx.sel < 0 || ctx.sel >= (int)variants.size()) return -1;
     return ctx.sel;
 }
+
+
+
 
 

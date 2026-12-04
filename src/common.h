@@ -153,6 +153,13 @@ std::wstring GetWindowTextStr(HWND h);
 void SetWindowTextStr(HWND h, const std::wstring& s);
 std::wstring GetDlgItemTextStr(HWND h, int id);
 
+// ---------- DPI helpers ----------
+// 动态调用 GetDpiForWindow（Win10+），旧系统回退到屏幕 DPI。
+UINT GetDpiForWindowCompat(HWND hwnd);
+UINT GetSystemDpiCompat();
+int ScaleForDpi(int value, UINT dpi);
+HFONT CreateDpiFont(int pointSize, UINT dpi, int weight = FW_NORMAL);
+
 // ---------- json tiny helpers ----------
 std::wstring JsonString(const std::wstring& utf8OrWide);
 std::string JsonUtf8String(const std::wstring& s);

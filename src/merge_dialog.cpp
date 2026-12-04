@@ -51,6 +51,7 @@ struct MergeDlgCtx {
     bool ownUiFont = false;
     bool done = false;
     bool running = false;
+    UINT dpi = 96;
 };
 
 static std::wstring ExeMergeDir() { return JoinPath(GetExeDir(), L"merge"); }
@@ -336,7 +337,10 @@ static void UpdateMenuChecks(HWND dlg) {
 static void ApplyListFont(MergeDlgCtx* ctx) {
     if (!ctx || !ctx->list) return;
     if (ctx->listFont) { DeleteObject(ctx->listFont); ctx->listFont = nullptr; }
-    ctx->listFont = CreateFontW(g_merge.fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+    int fontHeight = g_merge.fontHeight;
+    if (fontHeight < 0) fontHeight = -ScaleForDpi(-fontHeight, ctx->dpi);
+    else fontHeight = ScaleForDpi(fontHeight, ctx->dpi);
+    ctx->listFont = CreateFontW(fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
         DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
     SendMessageW(ctx->list, WM_SETFONT, (WPARAM)ctx->listFont, TRUE);
@@ -500,27 +504,29 @@ static LRESULT CALLBACK MergeDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         UpdateMenuChecks(h);
 
         HFONT ui = ctx->uiFont ? ctx->uiFont : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        UINT dpi = ctx->dpi;
+        auto S = [&](int v) { return ScaleForDpi(v, dpi); };
         HWND group = CreateWindowExW(0, L"BUTTON", L"解密配置", WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-            7, 12, 536, 107, h, (HMENU)IDC_MERGE_GROUP, inst, nullptr);
+            S(7), S(12), S(536), S(107), h, (HMENU)IDC_MERGE_GROUP, inst, nullptr);
         HWND keyLabel = CreateWindowExW(0, L"STATIC", L"KEY:", WS_CHILD | WS_VISIBLE | SS_LEFT,
-            28, 34, 40, 24, h, (HMENU)IDC_MERGE_KEY_LABEL, inst, nullptr);
+            S(28), S(34), S(40), S(24), h, (HMENU)IDC_MERGE_KEY_LABEL, inst, nullptr);
         ctx->keyEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", g_merge.key.c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 87, 36, 440, 24, h, (HMENU)IDC_MERGE_KEY, inst, nullptr);
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, S(87), S(36), S(440), S(24), h, (HMENU)IDC_MERGE_KEY, inst, nullptr);
         HWND ivLabel = CreateWindowExW(0, L"STATIC", L"IV:", WS_CHILD | WS_VISIBLE | SS_LEFT,
-            30, 73, 40, 24, h, (HMENU)IDC_MERGE_IV_LABEL, inst, nullptr);
+            S(30), S(73), S(40), S(24), h, (HMENU)IDC_MERGE_IV_LABEL, inst, nullptr);
         ctx->ivEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", g_merge.iv.c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 87, 72, 440, 24, h, (HMENU)IDC_MERGE_IV, inst, nullptr);
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, S(87), S(72), S(440), S(24), h, (HMENU)IDC_MERGE_IV, inst, nullptr);
         ctx->list = CreateWindowExW(WS_EX_CLIENTEDGE | WS_EX_ACCEPTFILES, L"LISTBOX", L"",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_EXTENDEDSEL,
-            7, 130, 536, 232, h, (HMENU)IDC_MERGE_LIST, inst, nullptr);
+            S(7), S(130), S(536), S(232), h, (HMENU)IDC_MERGE_LIST, inst, nullptr);
         HWND clearBtn = CreateWindowExW(0, L"BUTTON", L"清空", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            6, 372, 80, 40, h, (HMENU)IDC_MERGE_CLEAR, inst, nullptr);
+            S(6), S(372), S(80), S(40), h, (HMENU)IDC_MERGE_CLEAR, inst, nullptr);
         HWND minusBtn = CreateWindowExW(0, L"BUTTON", L"字-", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            95, 372, 40, 40, h, (HMENU)IDC_MERGE_FONT_MINUS, inst, nullptr);
+            S(95), S(372), S(40), S(40), h, (HMENU)IDC_MERGE_FONT_MINUS, inst, nullptr);
         HWND plusBtn = CreateWindowExW(0, L"BUTTON", L"字+", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-            135, 372, 40, 40, h, (HMENU)IDC_MERGE_FONT_PLUS, inst, nullptr);
+            S(135), S(372), S(40), S(40), h, (HMENU)IDC_MERGE_FONT_PLUS, inst, nullptr);
         HWND okBtn = CreateWindowExW(0, L"BUTTON", L"确定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-            463, 372, 80, 40, h, (HMENU)IDC_MERGE_OK, inst, nullptr);
+            S(463), S(372), S(80), S(40), h, (HMENU)IDC_MERGE_OK, inst, nullptr);
 
         for (HWND c : { group, keyLabel, ctx->keyEdit, ivLabel, ctx->ivEdit, clearBtn, minusBtn, plusBtn, okBtn }) {
             SendMessageW(c, WM_SETFONT, (WPARAM)ui, TRUE);
@@ -595,14 +601,14 @@ void ShowMergeAssistantDialog(HWND parent, HFONT font) {
 
     MergeDlgCtx ctx;
     ctx.uiFont = font;
+    ctx.dpi = GetDpiForWindowCompat(parent);
     if (!ctx.uiFont) {
-        ctx.uiFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+        ctx.uiFont = CreateDpiFont(12, ctx.dpi);
         ctx.ownUiFont = true;
     }
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    RECT wr{ 0, 0, 557, 413 };
+    RECT wr{ 0, 0, ScaleForDpi(557, ctx.dpi), ScaleForDpi(413, ctx.dpi) };
     AdjustWindowRectEx(&wr, style, FALSE, 0);
     int wndW = wr.right - wr.left;
     int wndH = wr.bottom - wr.top + GetSystemMetrics(SM_CYMENU);
