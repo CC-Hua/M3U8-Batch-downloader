@@ -44,6 +44,20 @@ struct SlimScrollData {
 static const UINT WM_APP_HTTP_TASK = WM_APP + 1;
 static const UINT WM_APP_TASK_DONE = WM_APP + 2;
 static const UINT WM_APP_RESTORE_INPUT = WM_APP + 5;
+static const UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 6;
+
+struct UpdateCheckResult {
+    bool success = false;
+    bool manual = false;
+    std::wstring latestTag;
+    std::wstring releaseUrl;
+    std::wstring error;
+};
+
+struct UpdateThreadContext {
+    HWND hwnd = nullptr;
+    bool manual = false;
+};
 static const UINT_PTR TIMER_ID = 1;
 static const UINT_PTR HOVER_TIMER_ID = 2;
 // 列表右侧使用独立的原生滚动条控件：保留系统原生外观，同时把宽度压到 12px。
@@ -65,8 +79,8 @@ enum {
     IDM_DL_MP4, IDM_DL_FLV, IDM_DL_TS, IDM_DL_RAW, IDM_DL_NONE, IDM_DL_KEEP, IDM_DL_SPEED,
     IDM_ADV_BACKUP, IDM_ADV_NONET, IDM_ADV_NOVALID, IDM_ADV_DEC_IGNORE, IDM_ADV_DEC_CBC,
     IDM_ADV_DEC_ECB, IDM_ADV_POST, IDM_ADV_POSTCFG, IDM_ADV_SHUTDOWN, IDM_ADV_SLEEP,
-    IDM_OTHER_PLUGIN, IDM_OTHER_TOPMOST, IDM_OTHER_MERGE, IDM_OTHER_UPDATELOG,
-    IDM_OTHER_ABOUT, IDM_OTHER_SPONSOR,
+    IDM_OTHER_PLUGIN, IDM_OTHER_TOPMOST, IDM_OTHER_MERGE, IDM_OTHER_CHECKUPDATE,
+    IDM_OTHER_UPDATELOG, IDM_OTHER_ABOUT, IDM_OTHER_SPONSOR,
     IDM_QUEUE_RESTART = 31001, IDM_QUEUE_OPEN, IDM_QUEUE_REQUEUE, IDM_QUEUE_DELETE, IDM_QUEUE_COPY, IDM_QUEUE_PAUSE,
     IDM_FAIL_COPYINFO = 31101, IDM_FAIL_REQUEUE, IDM_FAIL_EXPORT_DETAIL, IDM_FAIL_EXPORT_CONFIG, IDM_FAIL_CLEAR
 };
@@ -88,6 +102,135 @@ static std::wstring AppVersion() {
 }
 static std::wstring VersionString() {
     return AppVersion();
+}
+
+static std::wstring UpdateIgnorePath() {
+    return JoinPath(GetExeDir(), L"update_ignore.txt");
+}
+
+static std::wstring ReadIgnoredUpdateTag() {
+    std::wstring path = UpdateIgnorePath();
+    if (!FileExists(path)) return L"";
+    return TrimW(Utf8ToWide(ReadFileTextUtf8(path)));
+}
+
+static void SaveIgnoredUpdateTag(const std::wstring& tag) {
+    if (tag.empty()) return;
+    WriteFileTextUtf8(UpdateIgnorePath(), WideToUtf8(TrimW(tag) + L"\r\n"));
+}
+
+static std::wstring DisplayVersionTag(const std::wstring& tag) {
+    std::wstring s = TrimW(tag);
+    if (s.empty()) return s;
+    if (s[0] == L'v' || s[0] == L'V') return s;
+    return L"v" + s;
+}
+
+static int VersionPart(const std::wstring& s, int part) {
+    size_t start = 0;
+    for (int i = 0; i < part; ++i) {
+        size_t dot = s.find(L'.', start);
+        if (dot == std::wstring::npos) return 0;
+        start = dot + 1;
+    }
+    size_t end = s.find(L'.', start);
+    if (end == std::wstring::npos) end = s.size();
+    int n = 0;
+    for (size_t i = start; i < end; ++i) {
+        if (s[i] < L'0' || s[i] > L'9') break;
+        n = n * 10 + (s[i] - L'0');
+    }
+    return n;
+}
+
+// 返回 >0 表示 a 比 b 新，<0 表示更旧，0 表示相同。只比较数字段，忽略 v 前缀和预发布后缀。
+static int CompareVersions(const std::wstring& a, const std::wstring& b) {
+    std::wstring x = TrimW(a), y = TrimW(b);
+    if (!x.empty() && (x[0] == L'v' || x[0] == L'V')) x.erase(0, 1);
+    if (!y.empty() && (y[0] == L'v' || y[0] == L'V')) y.erase(0, 1);
+    for (int i = 0; i < 4; ++i) {
+        int pa = VersionPart(x, i);
+        int pb = VersionPart(y, i);
+        if (pa != pb) return pa > pb ? 1 : -1;
+    }
+    return 0;
+}
+
+static bool JsonExtractString(const std::string& body, const char* key, std::string& out) {
+    std::string needle = "\"" + std::string(key) + "\"";
+    size_t p = body.find(needle);
+    if (p == std::string::npos) return false;
+    p = body.find(':', p + needle.size());
+    if (p == std::string::npos) return false;
+    ++p;
+    while (p < body.size() && (body[p] == ' ' || body[p] == '\t' || body[p] == '\r' || body[p] == '\n')) ++p;
+    if (p >= body.size() || body[p] != '"') return false;
+    ++p;
+    std::string value;
+    while (p < body.size()) {
+        char c = body[p++];
+        if (c == '"') {
+            out = value;
+            return true;
+        }
+        if (c == '\\' && p < body.size()) {
+            char e = body[p++];
+            switch (e) {
+            case 'n': value += '\n'; break;
+            case 'r': value += '\r'; break;
+            case 't': value += '\t'; break;
+            default: value += e; break;
+            }
+        } else {
+            value += c;
+        }
+    }
+    return false;
+}
+
+static void OpenReleasePage(HWND owner, const std::wstring& url) {
+    HINSTANCE r = ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if ((INT_PTR)r <= 32) {
+        MessageBoxW(owner, (L"无法打开下载页，请手动访问：\r\n" + url).c_str(), L"检查更新", MB_OK | MB_ICONWARNING);
+    }
+}
+
+static DWORD WINAPI UpdateCheckThreadProc(LPVOID param) {
+    auto* ctx = (UpdateThreadContext*)param;
+    HWND hwnd = ctx->hwnd;
+    bool manual = ctx->manual;
+    delete ctx;
+
+    auto* result = new UpdateCheckResult();
+    result->manual = manual;
+    HttpResult response;
+    std::wstring err;
+    std::vector<std::wstring> headers = {
+        L"User-Agent: M3U8-Rewrite",
+        L"Accept: application/vnd.github+json"
+    };
+    bool ok = HttpGet(L"https://api.github.com/repos/CC-Hua/M3U8-Batch-downloader/releases/latest",
+        headers, response, err, 2 * 1024 * 1024);
+    if (!ok) {
+        result->error = err.empty() ? L"网络请求失败" : err;
+    } else if (response.status != 200) {
+        result->error = L"HTTP " + std::to_wstring(response.status);
+    } else {
+        std::string tag, url;
+        if (!JsonExtractString(response.body, "tag_name", tag) || tag.empty()) {
+            result->error = L"返回内容缺少版本号";
+        } else {
+            result->latestTag = TrimW(Utf8ToWide(tag));
+            if (!JsonExtractString(response.body, "html_url", url) || url.empty()) {
+                result->releaseUrl = L"https://github.com/CC-Hua/M3U8-Batch-downloader/releases/latest";
+            } else {
+                result->releaseUrl = Utf8ToWide(url);
+            }
+            result->success = true;
+        }
+    }
+    if (!PostMessageW(hwnd, WM_APP_UPDATE_AVAILABLE, 0, (LPARAM)result)) delete result;
+    return 0;
 }
 
 static void PaintListHeader(HWND header, HDC dc) {
@@ -540,9 +683,9 @@ bool MainWindow::Create(HINSTANCE hInst) {
     wc.hIconSm = wc.hIcon;
     if (!RegisterClassExW(&wc)) return false;
 
-    // 按当前显示器 DPI 绘制：manifest 已声明 PerMonitorV2，窗口尺寸、字体和布局
-    // 都从实际 DPI 计算，不能固定 96 DPI，否则 200%/300% 下内容会明显偏小。
-    dpi_ = (int)GetSystemDpiCompat();
+    // 125% 及以下沿用 v0.0.36 的 96 DPI 初始界面，保持窗口和字号一致；
+    // 150% 及以上按实际 DPI 放大，避免 200%/300% 下内容明显偏小。
+    dpi_ = (int)GetLayoutDpiForWindowCompat(nullptr);
 
     RECT rc{ 0, 0, DpiScale(BASE_W, dpi_), DpiScale(BASE_H, dpi_) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
@@ -555,7 +698,7 @@ bool MainWindow::Create(HINSTANCE hInst) {
     if (!hwnd_) return false;
 
     // 多显示器下窗口实际所在显示器可能不是主屏；以窗口 DPI 为准。
-    UINT actualDpi = GetDpiForWindowCompat(hwnd_);
+    UINT actualDpi = GetLayoutDpiForWindowCompat(hwnd_);
     if (actualDpi && (int)actualDpi != dpi_) {
         dpi_ = (int)actualDpi;
         RECT clientRect{ 0, 0, DpiScale(BASE_W, dpi_), DpiScale(BASE_H, dpi_) };
@@ -611,14 +754,14 @@ bool MainWindow::Create(HINSTANCE hInst) {
     } else {
         Logger::Inst().Error(L"HTTP接口初始化失败：" + err);
     }
-    Logger::Inst().Line(L"[更新提醒] 暂无更新");
+    Logger::Inst().Line(L"[更新提醒] 正在检查更新...");
     LoadPlugins();
     Logger::Inst().Line(L"插件加载完成");
     // 原版空闲时执行日志显示启动阶段信息；只有新任务开始后才清空并换成任务日志。
     {
         const std::wstring ts = L"[" + NowHHMM() + L"]";
         startupLog_ = ts + L"当前版本：" + VersionString() + L"\r\n"
-            + ts + L"[更新提醒] 暂无更新\r\n"
+            + ts + L"[更新提醒] 正在检查更新...\r\n"
             + ts + L"HTTP接口初始化完成,端口：" + std::to_wstring(httpStarted_ ? httpPort_ : port) + L"\r\n"
             + ts + L"插件加载完成";
         startupLogVisible_ = true;
@@ -628,6 +771,7 @@ bool MainWindow::Create(HINSTANCE hInst) {
     RefreshQueue();
     UpdateSlimScrolls();
     SetTimer(hwnd_, TIMER_ID, 500, nullptr);
+    StartUpdateCheck(false);
     return true;
 }
 int MainWindow::Run() {
@@ -1748,7 +1892,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DPICHANGED: {
         int newDpi = (int)HIWORD(wp);
-        if (newDpi > 0) dpi_ = newDpi;
+        if (newDpi > 0) dpi_ = (int)GetLayoutDpiForDpi((UINT)newDpi);
         ApplyFonts();
         if (lp) {
             RECT* suggested = (RECT*)lp;
@@ -1847,6 +1991,16 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // 任务线程结束的即时通知：立刻清理完成任务并启动下一个，不等 500ms 定时器。
         OnTimer();
         return 0;
+    case WM_APP_UPDATE_AVAILABLE: {
+        auto* result = (UpdateCheckResult*)lp;
+        updateCheckInProgress_ = false;
+        if (result) {
+            HandleUpdateCheckResult(result->success, result->manual, result->latestTag,
+                result->releaseUrl, result->error);
+            delete result;
+        }
+        return 0;
+    }
     case WM_APP_RESTORE_INPUT: {
         HWND target = lastEditFocus_;
         if ((!target || !IsWindow(target))) {
@@ -2066,6 +2220,7 @@ HMENU MainWindow::BuildMenuFor(int which) {
         HMENU tools = CreatePopupMenu();
         item(tools, IDM_OTHER_MERGE, L"合并助手");
         AppendMenuW(top, MF_POPUP, (UINT_PTR)tools, L"工具");
+        item(top, IDM_OTHER_CHECKUPDATE, L"检查更新");
         item(top, IDM_OTHER_UPDATELOG, L"更新日志");
         item(top, IDM_OTHER_ABOUT, L"关于");
         item(top, IDM_OTHER_SPONSOR, L"赞助作者");
@@ -2296,6 +2451,7 @@ void MainWindow::OnMenuCommand(int id) {
     case IDM_OTHER_PLUGIN: ShowPluginDialog(); break;
     case IDM_OTHER_TOPMOST: topmost_ = !topmost_; SetWindowPos(hwnd_, topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); break;
     case IDM_OTHER_MERGE: ShowMergeAssistant(); break;
+    case IDM_OTHER_CHECKUPDATE: StartUpdateCheck(true); break;
     case IDM_OTHER_UPDATELOG: ShowUpdateLogDialog(); break;
     case IDM_OTHER_ABOUT: ShowAboutDialog(); break;
     case IDM_OTHER_SPONSOR: ShowSponsorDialog(hwnd_, inst_, font_); break;
@@ -2412,7 +2568,8 @@ static std::wstring BuiltinUpdateLogText() {
         L"- 启动不自动读取 bakup.txt，退出保留备份，启动先清空 log.log。\r\n"
         L"- 不比较 aria2/FFmpeg 版本，仅保留组件存在性与启动失败提示。\r\n"
         L"- 更新日志内置，并提供 HTTP /enablelog 日志开关。\r\n"
-        L"- 完整 Per-Monitor V2 高 DPI：主窗口和二级窗口按显示器 DPI 缩放，跨屏拖动自动重建字体和布局。\r\n"
+        L"- 启动时检查 GitHub Release 新版本；提示中可选择打开下载页、忽略本次更新或稍后提醒。\r\n"
+        L"- Per-Monitor V2 高 DPI：125% 及以下保持 v0.0.36 的 96 DPI 初始尺寸和字号，150% 以上按显示器 DPI 放大；跨屏拖动自动重建字体和布局。\r\n"
         L"- 完成后睡眠，以及 --shutdown-dry-run、--shutdown-test 验证开关。\r\n";
 }
 
@@ -2430,7 +2587,7 @@ void MainWindow::ShowUpdateLogDialog() {
         RegisterClassExW(&wc);
         registered = true;
     }
-    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    UINT dpi = GetLayoutDpiForWindowCompat(hwnd_);
     HFONT dlgFont = CreateDpiFont(10, dpi);
     int clientW = ScaleForDpi(520, dpi), clientH = ScaleForDpi(400, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
@@ -2477,6 +2634,107 @@ void MainWindow::ShowUpdateLogDialog() {
     EnableWindow(hwnd_, TRUE);
     SetForegroundWindow(hwnd_);
 }
+
+void MainWindow::SetStartupUpdateStatus(const std::wstring& status) {
+    const std::wstring placeholder = L"[更新提醒] 正在检查更新...";
+    size_t p = startupLog_.find(placeholder);
+    if (p == std::wstring::npos) return;
+    startupLog_.replace(p, placeholder.size(), L"[更新提醒] " + status);
+    if (startupLogVisible_ && !detailTask_) RefreshTaskLog();
+}
+
+void MainWindow::StartUpdateCheck(bool manual) {
+    if (updateCheckInProgress_) {
+        if (manual) MessageBoxW(hwnd_, L"正在检查更新，请稍候。", L"检查更新", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    updateCheckInProgress_ = true;
+    auto* ctx = new UpdateThreadContext();
+    ctx->hwnd = hwnd_;
+    ctx->manual = manual;
+    HANDLE thread = CreateThread(nullptr, 0, UpdateCheckThreadProc, ctx, 0, nullptr);
+    if (!thread) {
+        delete ctx;
+        updateCheckInProgress_ = false;
+        if (manual) MessageBoxW(hwnd_, L"无法启动更新检查线程。", L"检查更新", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    CloseHandle(thread);
+}
+
+void MainWindow::HandleUpdateCheckResult(bool success, bool manual, const std::wstring& latestTag,
+    const std::wstring& releaseUrl, const std::wstring& error) {
+    if (!success) {
+        SetStartupUpdateStatus(L"检查失败");
+        if (manual) {
+            std::wstring text = L"检查更新失败：\r\n" + (error.empty() ? std::wstring(L"网络请求失败") : error);
+            MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_OK | MB_ICONWARNING);
+        }
+        return;
+    }
+
+    const std::wstring tag = TrimW(latestTag);
+    if (CompareVersions(tag, AppVersion()) <= 0) {
+        SetStartupUpdateStatus(L"当前已是最新版本");
+        if (manual) {
+            std::wstring text = L"当前已是最新版本：\r\n" + VersionString();
+            MessageBoxW(hwnd_, text.c_str(), L"检查更新", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+
+    const std::wstring displayTag = DisplayVersionTag(tag);
+    SetStartupUpdateStatus(L"发现新版本 " + displayTag);
+    if (!manual && ToLowerW(ReadIgnoredUpdateTag()) == ToLowerW(tag)) {
+        SetStartupUpdateStatus(L"已忽略 " + displayTag);
+        return;
+    }
+    ShowUpdateAvailableDialog(tag, releaseUrl);
+}
+
+void MainWindow::ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl) {
+    const std::wstring displayTag = DisplayVersionTag(latestTag);
+    const std::wstring mainInstruction = L"发现新版本 " + displayTag;
+    const std::wstring content = L"当前版本：" + VersionString()
+        + L"\r\n最新版本：" + displayTag
+        + L"\r\n\r\n选择“忽略本次更新”后，同一版本不再提示；更高版本仍会提示。";
+
+    TASKDIALOG_BUTTON buttons[] = {
+        { 1001, L"打开下载页" },
+        { 1002, L"忽略本次更新" },
+        { 1003, L"稍后提醒" }
+    };
+    TASKDIALOGCONFIG cfg{};
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = hwnd_;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
+    cfg.pszWindowTitle = L"检查更新";
+    cfg.pszMainIcon = TD_INFORMATION_ICON;
+    cfg.pszMainInstruction = mainInstruction.c_str();
+    cfg.pszContent = content.c_str();
+    cfg.cButtons = 3;
+    cfg.pButtons = buttons;
+    cfg.nDefaultButton = 1001;
+
+    int button = 0;
+    HRESULT hr = TaskDialogIndirect(&cfg, &button, nullptr, nullptr);
+    if (FAILED(hr)) {
+        // 旧系统或 TaskDialog 不可用时退回标准消息框：是=打开，否=忽略，取消=稍后。
+        std::wstring fallback = content + L"\r\n\r\n是：打开下载页\r\n否：忽略本次更新\r\n取消：稍后提醒";
+        int r = MessageBoxW(hwnd_, fallback.c_str(), L"发现新版本", MB_YESNOCANCEL | MB_ICONINFORMATION);
+        if (r == IDYES) OpenReleasePage(hwnd_, releaseUrl);
+        else if (r == IDNO) SaveIgnoredUpdateTag(latestTag);
+        return;
+    }
+
+    if (button == 1001) {
+        OpenReleasePage(hwnd_, releaseUrl);
+    } else if (button == 1002) {
+        SaveIgnoredUpdateTag(latestTag);
+        SetStartupUpdateStatus(L"已忽略 " + displayTag);
+    }
+}
+
 void MainWindow::LoadPlugins() {
     PluginBridge& bridge = PluginBridge::Inst();
     if (!bridge.Start()) {
@@ -2705,7 +2963,7 @@ void MainWindow::ShowPluginDialog() {
         RegisterClassExW(&wc);
         registered = true;
     }
-    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    UINT dpi = GetLayoutDpiForWindowCompat(hwnd_);
     HFONT pluginFont = CreateDpiFont(9, dpi);
     std::wstring dir = JoinPath(GetExeDir(), L"plugin");
     EnsureDir(dir);
@@ -2877,7 +3135,7 @@ void MainWindow::ShowPostProcessDialog() {
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    UINT dpi = GetDpiForWindowCompat(hwnd_);
+    UINT dpi = GetLayoutDpiForWindowCompat(hwnd_);
     auto S = [&](int v) { return ScaleForDpi(v, dpi); };
     RECT rc{ 0, 0, S(488), S(196) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
@@ -3457,7 +3715,7 @@ static std::wstring ShowInputDialog(HWND parent, const wchar_t* title, const wch
         RegisterClassExW(&wc);
         registered = true;
     }
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     HFONT dialogFont = CreateDpiFont(10, dpi);
     InputCtx ctx;
     ctx.multiline = multiline;
@@ -3611,7 +3869,7 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
         registered = true;
     }
     VariantDlgCtx ctx;
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     int w = ScaleForDpi(560, dpi);
     int clientH = ScaleForDpi(356, dpi);
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
@@ -3654,8 +3912,3 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
     if (!ctx.ok || ctx.sel < 0 || ctx.sel >= (int)variants.size()) return -1;
     return ctx.sel;
 }
-
-
-
-
-

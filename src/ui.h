@@ -65,6 +65,11 @@ private:
     void ShowProxyDialog();
     void ShowAboutDialog();
     void ShowUpdateLogDialog();
+    void StartUpdateCheck(bool manual);
+    void HandleUpdateCheckResult(bool success, bool manual, const std::wstring& latestTag,
+        const std::wstring& releaseUrl, const std::wstring& error);
+    void ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl);
+    void SetStartupUpdateStatus(const std::wstring& status);
     void ShowPluginDialog();
     void PopulatePluginDialog(HWND dlg);
     void UpdatePluginInfo(HWND dlg);
@@ -174,6 +179,7 @@ private:
     HttpServer http_;
     bool httpStarted_ = false;
     int httpPort_ = 0;
+    bool updateCheckInProgress_ = false;
     bool updating_ = false;
     bool closing_ = false;
     bool pumping_ = false;
