@@ -98,7 +98,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.37";
+    return L"v0.0.38";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -889,7 +889,7 @@ void MainWindow::CreateControls() {
     }
     hClear_ = mk(L"BUTTON", L"清空队列", BS_PUSHBUTTON, 1103);
     hStart_ = mk(L"BUTTON", L"全部开始", BS_PUSHBUTTON, 1104);
-    hPause_ = mk(L"BUTTON", L"暂停", BS_PUSHBUTTON, 1109);
+    hPause_ = mk(L"BUTTON", L"全部暂停", BS_PUSHBUTTON, 1109);
     hDetailGroup_ = mk(L"BUTTON", L"执行详情", BS_GROUPBOX, 1105);
 
     hFrag_ = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL, 0, 0, 10, 10, hwnd_, (HMENU)1106, inst_, nullptr);
@@ -973,7 +973,7 @@ void MainWindow::Layout() {
     }
 
     int btnRight = lw - 7;
-    int clearW = 68, startW = 76, pauseW = 50, gap = 6;
+    int clearW = 68, startW = 76, pauseW = 76, gap = 6;
     int buttonH = 28;
     int xPause = btnRight - pauseW;
     int xStart = xPause - gap - startW;
@@ -1329,16 +1329,13 @@ void MainWindow::RefreshStatus() {
         lastStatusVer_ = ver;
     }
     if (hPause_) {
-        // 暂停/继续按钮的目标与 TogglePause 一致：优先选中的活动任务，
-        // 否则自动指向当前任务（先找已暂停，再找执行中），无需先去列表点选。
-        auto pt = PauseTarget();
-        bool can = pt != nullptr;
+        // 主界面按钮固定为“全部暂停”，单任务暂停/继续放在任务列表右键菜单。
+        bool can = !queue_.empty();
         bool enabled = IsWindowEnabled(hPause_) != FALSE;
         if (enabled != can) EnableWindow(hPause_, can ? TRUE : FALSE);
-        std::wstring button = (pt && pt->IsPaused()) ? L"继续" : L"暂停";
         wchar_t current[32] = L"";
         GetWindowTextW(hPause_, current, 32);
-        if (button != current) SetWindowTextW(hPause_, button.c_str());
+        if (std::wstring(L"全部暂停") != current) SetWindowTextW(hPause_, L"全部暂停");
     }
 }
 static bool SameListText(HWND list, int item, int sub, const std::wstring& text) {
@@ -1684,6 +1681,7 @@ void MainWindow::StartTask(const std::shared_ptr<DownloadTask>& t) {
         ApplyFolderTask(t);
         return;
     }
+    allPaused_ = false;
     if (opts_.manualVariant && t->SelectedVariant().empty()
         && (t->State() == TaskState::Waiting || t->State() == TaskState::Failed || t->State() == TaskState::Canceled)) {
         if (!PromptVariantSelection(t)) {
@@ -1704,43 +1702,111 @@ void MainWindow::StartTask(const std::shared_ptr<DownloadTask>& t) {
     sleepTriggered_ = false;
     shutdownArmed_ = true;
     shutdownTriggered_ = false;
-    int active = 0;
-    for (auto& q : queue_) if (q->IsActive()) active++;
+    EnforceTaskLimit();
+    int active = ActiveTaskCount();
     if (active >= maxTasks_) {
         Logger::Inst().Line(L"当前同时下载任务数为 " + std::to_wstring(maxTasks_) + L"，任务已排队");
         return;
     }
     if (t->State() == TaskState::Waiting || (t->State() == TaskState::Failed || t->State() == TaskState::Canceled)) {
-        BeginNewTaskLog();
-        t->Start();
+        // 因任务并发限制转入等待的任务仍持有原 worker；这里恢复原进度，
+        // 不能再次 Start()，否则会重新解析并丢失已下载分片。
+        if (t->State() == TaskState::Waiting && t->IsLimitPaused()) {
+            t->Resume();
+        } else {
+            BeginNewTaskLog();
+            t->Start();
+        }
         sleepArmed_ = true;
+    } else if (t->State() == TaskState::Paused) {
+        t->Resume();
     }
     RefreshQueue();
 }
 void MainWindow::StartAll() {
     // “全部开始”标记整个等待队列，而不是只启动当前空槽对应的任务：
     // 串行模式先启动 1 个，其余任务在槽位释放后由定时器继续启动。
+    // 手动暂停的任务也在这里显式恢复；普通定时调度不会自动恢复它。
+    allPaused_ = false;
     for (auto& t : queue_) {
-        if (t->State() != TaskState::Waiting) continue;
         if (IsFolderTaskUrl(t->Url())) continue;   // 目录任务由 PumpTasks 立即处理
         if (t->IsAudioChild()) continue;           // 独立音轨由父任务结束后放行
-        t->SetAutoStart(true);
+        if (t->State() == TaskState::Waiting) {
+            t->SetAutoStart(true);
+        } else if (t->State() == TaskState::Paused) {
+            t->SetAutoStart(true);
+            t->Resume();
+        }
     }
     PumpTasks();
     RefreshQueue();
 }
+void MainWindow::PauseAll() {
+    allPaused_ = true;
+    int paused = 0;
+    int merging = 0;
+    for (auto& t : queue_) {
+        // 等待任务一并取消自动启动，避免暂停后又从队列自动补位。
+        t->SetAutoStart(false);
+        if (t->State() == TaskState::Parsing || t->State() == TaskState::Downloading) {
+            t->Pause();
+            ++paused;
+        } else if (t->State() == TaskState::Merging) {
+            ++merging;
+        }
+    }
+    Logger::Inst().Line(L"全部暂停：" + std::to_wstring(paused) + L" 个任务" +
+        (merging > 0 ? L"，" + std::to_wstring(merging) + L" 个合并中任务将在合并完成后停止" : L""));
+    RefreshQueue();
+    RefreshDetail();
+    RefreshStatus();
+}
+int MainWindow::ActiveTaskCount() const {
+    int active = 0;
+    for (auto& q : queue_) {
+        // 手动暂停和因并发限制处于等待态的任务都不占任务槽位；
+        // 手动暂停任务仍保留 worker，右键“继续”或“全部开始”后从原进度恢复。
+        if (q->IsActive() && !q->IsPaused()) active++;
+    }
+    return active;
+}
+
+void MainWindow::EnforceTaskLimit() {
+    int active = ActiveTaskCount();
+    // 调小任务并发：优先暂停较新的执行中任务，保留较早任务的进度。
+    if (active > maxTasks_) {
+        for (auto it = queue_.rbegin(); it != queue_.rend() && active > maxTasks_; ++it) {
+            auto& t = *it;
+            if (!t->IsActive() || t->IsPaused()) continue;
+            if (t->PauseForLimit()) active--;
+        }
+    }
+    // 调大任务并发：先恢复因限制暂停的任务，再让 PumpTasks 启动等待任务。
+    active = ActiveTaskCount();
+    if (active < maxTasks_) {
+        for (auto& t : queue_) {
+            if (active >= maxTasks_) break;
+            if (t->IsLimitPaused()) {
+                t->Resume();
+                active++;
+            }
+        }
+    }
+}
+
 void MainWindow::PumpTasks() {
     if (pumping_) return;
+    // “全部暂停”期间不自动补位；只有“全部开始”或右键继续会解除。
+    if (allPaused_) return;
     pumping_ = true;
+    EnforceTaskLimit();
     // 复制队列快照：StartTask 可能弹出“手动选择码流”模态框，期间定时器会重入。
     std::vector<std::shared_ptr<DownloadTask>> snapshot = queue_;
     for (auto& t : snapshot) {
         if (t->State() != TaskState::Waiting || !t->AutoStart()) continue;
         if (std::find(queue_.begin(), queue_.end(), t) == queue_.end()) continue;
         if (IsFolderTaskUrl(t->Url())) { StartTask(t); continue; }
-        int active = 0;
-        for (auto& q : queue_) if (q->IsActive()) active++;
-        if (active >= maxTasks_) break;
+        if (ActiveTaskCount() >= maxTasks_) break;
         StartTask(t);
     }
     pumping_ = false;
@@ -1793,6 +1859,7 @@ void MainWindow::ClearQueue() {
     }
     queue_.clear();
     selected_.reset();
+    allPaused_ = false;
     logTask_.reset();
     lastLogVersion_ = -1;
     postAllArmed_ = false;
@@ -1933,7 +2000,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (id == 1005) AddTaskFromInput();
         else if (id == 1103) ClearQueue();
         else if (id == 1104) StartAll();
-        else if (id == 1109) TogglePause();
+        else if (id == 1109) PauseAll();
         else if (id >= 30000) OnMenuCommand(id);
         return 0;
     }
@@ -2282,15 +2349,14 @@ void MainWindow::RebuildTaskOptions() {
 }
 void MainWindow::UpdateAria2Concurrency() {
     // 分片并发是每个任务的 worker 数，aria2 的全局队列上限必须至少覆盖
-    // “同时任务数 × 每任务分片数”，否则调大分片数后实际仍会被截断。
+    // “同时任务数 × 每任务分片数”；运行中任务也会实时应用新设置，
+    // 因此再按当前执行中任务的分片数兜底，避免调大时被旧上限截断。
     int tasks = std::max(1, std::min(maxTasks_, 64));
     int segments = std::max(1, std::min(opts_.segmentThreads, 64));
     int total = tasks * segments;
-    // 修改设置时，已经运行中的任务仍使用原来的分片并发；不要因为调小新设置
-    // 而把它们正在使用的 aria2 队列上限一起缩小。
     int activeSegments = 0;
     for (auto& q : queue_) {
-        if (q->IsActive()) activeSegments += std::max(1, q->Options().segmentThreads);
+        if (q->IsActive() && !q->IsPaused()) activeSegments += std::max(1, q->Options().segmentThreads);
     }
     total = std::max(total, activeSegments);
     if (total > 256) total = 256;
@@ -2333,7 +2399,9 @@ void MainWindow::OnMenuCommand(int id) {
             maxTasks_ = n;
             UpdateAria2Concurrency();
             Logger::Inst().Line(L"同时下载任务数已修改为：" + std::to_wstring(maxTasks_));
-            // 提高并发数后立即补位，不必等下一次 500ms 定时器。
+            // 调大时补位、调小时暂停多余任务，均立即执行。
+            EnforceTaskLimit();
+            UpdateAria2Concurrency();
             PumpTasks();
         }
         break;
@@ -2346,21 +2414,19 @@ void MainWindow::OnMenuCommand(int id) {
             if (n < 1) n = 1; if (n > 64) n = 64;
             opts_.segmentThreads = n;
             int updated = 0;
+            int running = 0;
             for (auto& q : queue_) {
-                if (q->State() == TaskState::Waiting) {
-                    q->SetSegmentThreads(n);
-                    ++updated;
-                }
+                if (q->IsActive() && !q->IsPaused()) ++running;
+                q->SetSegmentThreads(n);
+                ++updated;
             }
             for (auto& q : failed_) {
-                if (q->State() == TaskState::Failed) {
-                    q->SetSegmentThreads(n);
-                    ++updated;
-                }
+                q->SetSegmentThreads(n);
+                ++updated;
             }
             UpdateAria2Concurrency();
             Logger::Inst().Line(L"分片同时下载数已修改为：" + std::to_wstring(n) +
-                (updated > 0 ? L"，等待任务已同步" : L""));
+                (running > 0 ? L"，运行中任务已实时生效" : (updated > 0 ? L"，等待任务已同步" : L"")));
         }
         break;
     }
@@ -3308,6 +3374,9 @@ void MainWindow::ShowQueueContextMenu(HWND list, const POINT& pt) {
         AppendMenuW(m, MF_STRING, IDM_FAIL_CLEAR, L"清空列表");
         AppendMenuW(m, MF_STRING, IDM_QUEUE_DELETE, L"删除");
     } else {
+        bool paused = selected_->IsPaused();
+        bool canToggle = paused || selected_->State() == TaskState::Parsing || selected_->State() == TaskState::Downloading;
+        AppendMenuW(m, MF_STRING | (canToggle ? 0 : MF_GRAYED), IDM_QUEUE_PAUSE, paused ? L"继续" : L"暂停");
         AppendMenuW(m, MF_STRING, IDM_QUEUE_RESTART, L"重新开始当前下载");
         AppendMenuW(m, MF_STRING, IDM_QUEUE_DELETE, L"删除");
     }
@@ -3315,6 +3384,20 @@ void MainWindow::ShowQueueContextMenu(HWND list, const POINT& pt) {
     DestroyMenu(m);
     if (!cmd || !selected_) return;
 
+    if (cmd == IDM_QUEUE_PAUSE) {
+        if (selected_->IsPaused()) {
+            selected_->Resume();
+            selected_->SetAutoStart(true);
+            allPaused_ = false;
+        } else {
+            selected_->Pause();
+        }
+        PumpTasks();
+        RefreshQueue();
+        RefreshDetail();
+        RefreshStatus();
+        return;
+    }
     if (cmd == IDM_QUEUE_DELETE) {
         DeleteSelected();
         return;
@@ -3912,3 +3995,20 @@ static int ShowVariantDialog(HWND parent, HFONT font, const std::wstring& name, 
     if (!ctx.ok || ctx.sel < 0 || ctx.sel >= (int)variants.size()) return -1;
     return ctx.sel;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

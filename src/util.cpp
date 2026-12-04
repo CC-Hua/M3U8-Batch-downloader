@@ -466,6 +466,17 @@ UINT GetSystemDpiCompat() {
     return GetDpiForWindowCompat(nullptr);
 }
 
+UINT GetLayoutDpiForDpi(UINT actualDpi) {
+    // 125%（120 DPI）及以下保持 v0.0.36 的 96 DPI 初始界面；
+    // 150% 及以上才按实际 DPI 放大，避免 125% 下窗口和字体整体变大。
+    if (actualDpi <= 120) return 96;
+    return actualDpi;
+}
+
+UINT GetLayoutDpiForWindowCompat(HWND hwnd) {
+    return GetLayoutDpiForDpi(GetDpiForWindowCompat(hwnd));
+}
+
 int ScaleForDpi(int value, UINT dpi) {
     if (!dpi) dpi = 96;
     return MulDiv(value, (int)dpi, 96);

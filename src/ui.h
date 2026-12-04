@@ -40,7 +40,10 @@ private:
     void ApplyFolderTask(const std::shared_ptr<DownloadTask>& t);
     void StartTask(const std::shared_ptr<DownloadTask>& t);
     void StartAll();
+    void PauseAll();
     void PumpTasks();
+    int ActiveTaskCount() const;
+    void EnforceTaskLimit();
     void TogglePause();
     std::shared_ptr<DownloadTask> PauseTarget();
     void ClearQueue();
@@ -183,4 +186,5 @@ private:
     bool updating_ = false;
     bool closing_ = false;
     bool pumping_ = false;
+    bool allPaused_ = false;
 };

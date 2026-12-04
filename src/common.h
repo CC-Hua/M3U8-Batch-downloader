@@ -157,6 +157,9 @@ std::wstring GetDlgItemTextStr(HWND h, int id);
 // 动态调用 GetDpiForWindow（Win10+），旧系统回退到屏幕 DPI。
 UINT GetDpiForWindowCompat(HWND hwnd);
 UINT GetSystemDpiCompat();
+// 界面缩放 DPI：125% 及以下保持 v0.0.36 的 96 DPI 初始尺寸，150% 以上按实际 DPI 放大。
+UINT GetLayoutDpiForDpi(UINT actualDpi);
+UINT GetLayoutDpiForWindowCompat(HWND hwnd);
 int ScaleForDpi(int value, UINT dpi);
 HFONT CreateDpiFont(int pointSize, UINT dpi, int weight = FW_NORMAL);
 

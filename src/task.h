@@ -95,6 +95,8 @@ public:
     void SetOutputDir(const std::wstring& dir);
     void SetPostConfig(bool enabled, bool onlyAfterAll, const std::wstring& command);
     void SetSegmentThreads(int n);
+    bool PauseForLimit();
+    bool IsLimitPaused() const { return limitPaused_; }
     void MarkDone(const std::wstring& msg);
     bool IsFailed() const { return State() == TaskState::Failed; }
     bool IsDone() const { return State() == TaskState::Done; }
@@ -150,6 +152,8 @@ private:
     std::atomic<ULONGLONG> networkBytes_{ 0 };
     std::atomic<bool> cancel_{ false };
     std::atomic<bool> paused_{ false };
+    std::atomic<int> segmentWorkers_{ 8 };
+    bool limitPaused_ = false;
     bool autoStart_ = false;
     std::function<void()> onFinished_;
     Thread worker_;

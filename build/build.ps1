@@ -18,7 +18,8 @@ if (-not (Test-Path (Join-Path $link 'bin\cpp.exe'))) {
 
 & (Join-Path $Mingw 'bin\mingw32-make.exe') -j4
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host "OK: dist\M3U8_Rewrite_v0.0.37.exe"
+Write-Host "OK: dist\M3U8_Rewrite_v0.0.38.exe"
+
 
 
 

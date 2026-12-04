@@ -160,6 +160,7 @@ static bool FindFFmpeg(const TaskOptions& opt, std::wstring& ff) {
 
 DownloadTask::DownloadTask(int id, const std::wstring& name, const std::wstring& url, const TaskOptions& opt)
     : id_(id), name_(name), url_(url), opt_(opt) {
+    segmentWorkers_ = std::max(1, std::min(opt.segmentThreads, 64));
     if (name_.empty()) name_ = BaseNameFromUrl(url);
     message_ = L"等待中";
 }
@@ -175,6 +176,7 @@ void DownloadTask::Start() {
     }
     cancel_ = false;
     paused_ = false;
+    limitPaused_ = false;
     completed_ = 0;
     progress_ = 0;
     failedSegments_ = 0;
@@ -189,6 +191,7 @@ void DownloadTask::Start() {
 void DownloadTask::Cancel() {
     cancel_ = true;
     paused_ = false;
+    limitPaused_ = false;
     if (State() == TaskState::Waiting || State() == TaskState::Paused) SetState(TaskState::Canceled);
     SetMessage(L"正在取消...");
 }
@@ -197,14 +200,31 @@ void DownloadTask::Pause() {
     TaskState s = State();
     if (s == TaskState::Parsing || s == TaskState::Downloading) {
         paused_ = true;
+        limitPaused_ = false;
+        autoStart_ = false;
         SetState(TaskState::Paused);
-        SetMessage(L"已暂停");
+        SetMessage(L"暂停");
         LogLine(L"任务已暂停");
     }
+}
+bool DownloadTask::PauseForLimit() {
+    if (cancel_ || paused_) return false;
+    TaskState s = State();
+    if (s != TaskState::Parsing && s != TaskState::Downloading) return false;
+    paused_ = true;
+    limitPaused_ = true;
+    // 因任务并发限制让出槽位时回到“等待中”，但仍保留 worker 和已下载分片；
+    // 后续 EnforceTaskLimit 会调用 Resume() 从原进度继续，而不是重新解析。
+    SetState(TaskState::Waiting);
+    SetMessage(L"等待中");
+    LogLine(L"任务已暂停：同时下载任务数限制，转入等待");
+    return true;
 }
 void DownloadTask::Resume() {
     if (!paused_ || cancel_) return;
     paused_ = false;
+    limitPaused_ = false;
+    autoStart_ = true;
     SetState(TaskState::Downloading);
     SetMessage(L"执行中");
     LogLine(L"任务继续");
@@ -269,10 +289,11 @@ void DownloadTask::SetPostConfig(bool enabled, bool onlyAfterAll, const std::wst
     opt_.postCommand = command;
 }
 void DownloadTask::SetSegmentThreads(int n) {
+    n = std::max(1, std::min(n, 64));
     Guard lk(mu_);
-    TaskState s = State();
-    if (s != TaskState::Waiting && s != TaskState::Failed && s != TaskState::Canceled) return;
-    opt_.segmentThreads = std::max(1, std::min(n, 64));
+    opt_.segmentThreads = n;
+    // 运行中的任务也能实时调整：worker 管理器会按该目标增删 worker。
+    segmentWorkers_ = n;
 }
 void DownloadTask::MarkDone(const std::wstring& msg) {
     SetMessage(msg);
@@ -974,9 +995,10 @@ void DownloadTask::RunInternal() {
     }
     std::atomic<int> failed{0};
     std::atomic<bool> hardFail{false};
-    // 同一 KEY URI 的内容可能按分片轮换。若并行下载，多个线程会以不确定顺序
-    // 取 KEY，导致分片与 KEY 错配；带 AES KEY 的任务改为顺序取 KEY/下载分片。
-    // 无加密或使用固定自定义 KEY 时仍保持并行。
+    // 同一 KEY URI 的内容可能按分片轮换。KEY 必须按分片顺序解析，
+    // 否则并行线程会以不确定顺序取 KEY，导致分片与 KEY 错配。
+    // 解析与下载分离：单独的 KEY 线程按顺序预取每个分片的 KEY，下载 worker
+    // 等到对应 KEY 就绪后再并行下载，既保留 KEY 轮换语义，也允许分片并发。
     bool hasAesKey = false;
     if (opt_.decryptEnabled && customKey.empty()) {
         for (const auto& s : pl.segments) {
@@ -986,15 +1008,115 @@ void DownloadTask::RunInternal() {
             }
         }
     }
-    int workers = std::max(1, std::min(opt_.segmentThreads, (int)pl.segments.size()));
-    if (hasAesKey) workers = 1;
-    std::vector<Thread> pool;
-    for (int w = 0; w < workers; ++w) {
-        pool.emplace_back();
-        pool.back().Start([&]() {
+
+    auto fetchSegmentKey = [&](int index) -> std::vector<uint8_t> {
+        std::vector<uint8_t> key;
+        const M3U8Segment& src = pl.segments[index];
+        bool needKey = opt_.decryptEnabled && !src.key.method.empty() &&
+            ToLowerW(src.key.method).find(L"aes-128") != std::wstring::npos;
+        if (!needKey) return key;
+        if (!customKey.empty()) return customKey;
+
+        std::wstring ku = IsInlineKeyUri(src.key.uri) ? TrimW(src.key.uri) : ResolveUrl(pl.baseUrl, src.key.uri);
+        if (pluginIndex_ >= 0) {
+            std::wstring kn = PluginBridge::Inst().RewriteKey(ku, opt_.headers, pluginDomain, pluginIndex_);
+            if (!kn.empty() && kn != ku) {
+                LogLine(L"插件改写KEY：" + ku + L" -> " + kn);
+                ku = kn;
+            }
+        }
+        bool changed = false;
+        {
+            Guard lk(mu_);
+            changed = !keyId_.empty() && keyId_ != ku;
+        }
+        // KEY 可能在同一 URI 下轮换，不能只按 URL 复用缓存。
+        // 每个需要解密的媒体分片都重新取一次 KEY，内容相同才复用；
+        // 内容变化时更新缓存并记录“KEY已被变更”。
+        std::vector<uint8_t> freshKey;
+        std::wstring ke;
+        bool fetched = DownloadKey(ku, freshKey, ke);
+        bool contentChanged = false;
+        bool fetchFailed = false;
+        {
+            Guard lk(keyMu_);
+            auto it = keyCache_.find(ku);
+            if (fetched) {
+                if (it != keyCache_.end() && it->second != freshKey) contentChanged = true;
+                keyCache_[ku] = freshKey;
+                key = freshKey;
+            } else if (it != keyCache_.end()) {
+                // 网络短暂失败时保留上一次可用的 KEY，避免整段失败。
+                key = it->second;
+                fetchFailed = true;
+            } else {
+                key.clear();
+                fetchFailed = true;
+            }
+        }
+        if (changed || contentChanged) LogLine(L"KEY已被变更：" + ku);
+        if (fetchFailed && key.empty()) LogLine(L"KEY下载失败：" + ke);
+        {
+            Guard lk(mu_);
+            keyId_ = ku;
+        }
+        if (!key.empty()) {
+            Guard lk(mu_);
+            keyHex_ = bytesToHex(key);
+        }
+        return key;
+    };
+
+    std::vector<std::vector<uint8_t>> segmentKeys;
+    std::vector<HANDLE> keyEvents;
+    HANDLE keyAbortEvent = nullptr;
+    bool keyPrefetch = false;
+    Thread keyThread;
+    std::atomic<bool> downloadsDone{false};
+    if (hasAesKey) {
+        segmentKeys.resize(pl.segments.size());
+        keyEvents.resize(pl.segments.size());
+        bool eventsOk = true;
+        for (auto& e : keyEvents) {
+            e = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!e) { eventsOk = false; break; }
+        }
+        if (eventsOk) keyAbortEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (eventsOk && keyAbortEvent) {
+            keyPrefetch = keyThread.Start([&]() {
+                for (int i = 0; i < (int)pl.segments.size(); ++i) {
+                    WaitWhilePaused();
+                    if (cancel_ || hardFail || downloadsDone) break;
+                    segmentKeys[i] = fetchSegmentKey(i);
+                    if (keyEvents[i]) SetEvent(keyEvents[i]);
+                }
+                if (cancel_ || hardFail) SetEvent(keyAbortEvent);
+            });
+        }
+        if (!keyPrefetch) {
+            for (HANDLE e : keyEvents) if (e) CloseHandle(e);
+            keyEvents.clear();
+            segmentKeys.clear();
+            if (keyAbortEvent) { CloseHandle(keyAbortEvent); keyAbortEvent = nullptr; }
+        }
+    }
+
+    int workers = std::max(1, std::min(segmentWorkers_.load(), (int)pl.segments.size()));
+    // KEY 线程启动失败时退回单 worker，避免多个 worker 同时解析 KEY。
+    const bool keySerialFallback = hasAesKey && !keyPrefetch;
+    if (keySerialFallback) workers = 1;
+    segmentWorkers_ = workers;
+    std::vector<std::unique_ptr<Thread>> pool(64);
+    auto launchWorker = [&](int slot) {
+        pool[slot].reset(new Thread());
+        if (!pool[slot]->Start([&, slot]() {
             while (!cancel_ && !hardFail) {
+                // 目标值可在下载过程中被“修改分片同时下载数”实时调整：
+                // 调大时由管理器补线程，调小时多余 worker 完成当前分片后退出。
+                if (slot >= (keySerialFallback ? 1 : segmentWorkers_.load())) break;
                 WaitWhilePaused();
-                if (cancel_) break;
+                if (cancel_ || hardFail) break;
+                if (slot >= (keySerialFallback ? 1 : segmentWorkers_.load())) continue;
                 int i = next.fetch_add(1);
                 if (i >= (int)pl.segments.size()) break;
                 if (cancel_) break;
@@ -1012,55 +1134,22 @@ void DownloadTask::RunInternal() {
                 std::vector<uint8_t> key;
                 bool needKey = opt_.decryptEnabled && !seg.key.method.empty() && ToLowerW(seg.key.method).find(L"aes-128") != std::wstring::npos;
                 if (needKey) {
-                    if (!customKey.empty()) key = customKey;
-                    else {
-                        std::wstring ku = IsInlineKeyUri(seg.key.uri) ? TrimW(seg.key.uri) : ResolveUrl(pl.baseUrl, seg.key.uri);
-                        if (pluginIndex_ >= 0) {
-                            std::wstring kn = PluginBridge::Inst().RewriteKey(ku, opt_.headers, pluginDomain, pluginIndex_);
-                            if (!kn.empty() && kn != ku) {
-                                LogLine(L"插件改写KEY：" + ku + L" -> " + kn);
-                                ku = kn;
-                            }
+                    if (!customKey.empty()) {
+                        key = customKey;
+                    } else if (keyPrefetch) {
+                        HANDLE waits[2] = { keyEvents[i], keyAbortEvent };
+                        bool keyReady = false;
+                        while (!cancel_ && !hardFail) {
+                            DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 200);
+                            if (wr == WAIT_OBJECT_0) { keyReady = true; break; }
+                            if (wr == WAIT_OBJECT_0 + 1) break;
                         }
-                        bool changed = false;
-                        {
-                            Guard lk(mu_);
-                            changed = !keyId_.empty() && keyId_ != ku;
-                        }
-                        // KEY 可能在同一 URI 下轮换，不能只按 URL 复用缓存。
-                        // 每个需要解密的媒体分片都重新取一次 KEY，内容相同才复用；
-                        // 内容变化时更新缓存并记录“KEY已被变更”。
-                        std::vector<uint8_t> freshKey;
-                        std::wstring ke;
-                        bool fetched = DownloadKey(ku, freshKey, ke);
-                        bool contentChanged = false;
-                        bool fetchFailed = false;
-                        {
-                            Guard lk(keyMu_);
-                            auto it = keyCache_.find(ku);
-                            if (fetched) {
-                                if (it != keyCache_.end() && it->second != freshKey) contentChanged = true;
-                                keyCache_[ku] = freshKey;
-                                key = freshKey;
-                            } else if (it != keyCache_.end()) {
-                                // 网络短暂失败时保留上一次可用的 KEY，避免整段失败。
-                                key = it->second;
-                                fetchFailed = true;
-                            } else {
-                                key.clear();
-                                fetchFailed = true;
-                            }
-                        }
-                        if (changed || contentChanged) LogLine(L"KEY已被变更：" + ku);
-                        if (fetchFailed && key.empty()) LogLine(L"KEY下载失败：" + ke);
-                        {
-                            Guard lk(mu_);
-                            keyId_ = ku;
-                        }
-                    }
-                    if (!key.empty()) {
-                        Guard lk(mu_);
-                        keyHex_ = bytesToHex(key);
+                        if (cancel_ || hardFail) break;
+                        if (!keyReady) continue;
+                        key = segmentKeys[i];
+                    } else {
+                        // KEY 线程未启动时只有单 worker，按原逻辑顺序取 KEY。
+                        key = fetchSegmentKey(i);
                     }
                 }
                 UpdateSegment(i, L"下载中", 0);
@@ -1092,9 +1181,34 @@ void DownloadTask::RunInternal() {
                     UpdateSegment(i, L"完成", 100);
                 }
             }
-        });
+        })) {
+            pool[slot].reset();
+        }
+    };
+    for (int w = 0; w < workers; ++w) launchWorker(w);
+    while (!cancel_ && !hardFail) {
+        int target = std::max(1, std::min(keySerialFallback ? 1 : segmentWorkers_.load(), (int)pl.segments.size()));
+        // 回收已退出的 worker，再按当前目标补齐；线程数变化不打断正在下载的分片。
+        for (int s = 0; s < 64; ++s) {
+            if (pool[s] && pool[s]->JoinFor(0)) pool[s].reset();
+        }
+        for (int s = 0; s < target; ++s) {
+            if (!pool[s]) launchWorker(s);
+        }
+        bool alive = false;
+        for (int s = 0; s < 64; ++s) {
+            if (pool[s]) { alive = true; break; }
+        }
+        if (next.load() >= (int)pl.segments.size() && !alive) break;
+        Sleep(50);
     }
-    for (auto& t : pool) t.Join();
+    for (auto& p : pool) if (p) p->Join();
+    downloadsDone = true;
+    if (keyPrefetch) {
+        keyThread.Join();
+        for (HANDLE e : keyEvents) if (e) CloseHandle(e);
+        if (keyAbortEvent) { CloseHandle(keyAbortEvent); keyAbortEvent = nullptr; }
+    }
     WaitWhilePaused();
     wchar_t tbuf[80];
     swprintf_s(tbuf, L"分片下载耗时 %.1f 秒", (GetTickCount64() - downloadStart) / 1000.0);

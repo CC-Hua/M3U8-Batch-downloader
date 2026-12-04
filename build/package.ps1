@@ -1,5 +1,5 @@
 param(
-    [string]$Version = '0.0.37',
+    [string]$Version = '0.0.38',
     [string]$FFmpegSource = 'E:\Program Files\M3U8\ffmpeg.exe',
     [switch]$SkipBuild
 )
@@ -243,5 +243,6 @@ Write-Host "release=$releaseZip"
 Write-Host "source=$srcZip"
 Write-Host "ffmpeg=$((Get-Sha256 $packedFfmpeg)) ($($ffmpeg.Length) bytes)"
 Write-Host "release_sha256=$((Get-Sha256 $releaseZip))"
+
 
 

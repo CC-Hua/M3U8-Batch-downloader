@@ -601,7 +601,7 @@ void ShowMergeAssistantDialog(HWND parent, HFONT font) {
 
     MergeDlgCtx ctx;
     ctx.uiFont = font;
-    ctx.dpi = GetDpiForWindowCompat(parent);
+    ctx.dpi = GetLayoutDpiForWindowCompat(parent);
     if (!ctx.uiFont) {
         ctx.uiFont = CreateDpiFont(12, ctx.dpi);
         ctx.ownUiFont = true;
@@ -635,3 +635,4 @@ void ShowMergeAssistantDialog(HWND parent, HFONT font) {
     SetForegroundWindow(parent);
     if (IsWindow(dlg)) DestroyWindow(dlg);
 }
+

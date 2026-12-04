@@ -110,7 +110,7 @@ bool ShowProxySettingsDialog(HWND parent, HINSTANCE inst, HFONT font, std::wstri
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     auto S = [&](int v) { return ScaleForDpi(v, dpi); };
     RECT rc{ 0, 0, S(380), S(120) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
@@ -246,7 +246,7 @@ void ShowSponsorDialog(HWND parent, HINSTANCE inst, HFONT font) {
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD exStyle = WS_EX_DLGMODALFRAME;
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     RECT rc{ 0, 0, ScaleForDpi(488, dpi), ScaleForDpi(283, dpi) };
     AdjustWindowRectEx(&rc, style, FALSE, exStyle);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -396,7 +396,7 @@ static std::wstring PromptHeaderText(HWND parent, HINSTANCE inst, const std::wst
         RegisterClassExW(&wc);
         registered = true;
     }
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     auto S = [&](int v) { return ScaleForDpi(v, dpi); };
     HFONT f = MakeDialogFont(9, dpi);
     int clientW = S(330), clientH = S(112);
@@ -615,7 +615,7 @@ bool ShowHeadersEditorDialog(HWND parent, HINSTANCE inst, HFONT font,
         RegisterClassExW(&wc);
         registered = true;
     }
-    UINT dpi = GetDpiForWindowCompat(parent);
+    UINT dpi = GetLayoutDpiForWindowCompat(parent);
     auto S = [&](int v) { return ScaleForDpi(v, dpi); };
     HFONT f = MakeDialogFont(9, dpi);
     int clientW = S(374), clientH = S(225);
@@ -690,6 +690,7 @@ bool ShowHeadersEditorDialog(HWND parent, HINSTANCE inst, HFONT font,
     if (f) DeleteObject(f);
     return ctx.ok;
 }
+
 
 
 
