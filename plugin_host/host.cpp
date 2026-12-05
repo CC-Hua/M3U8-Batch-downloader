@@ -269,7 +269,7 @@ static std::vector<Plugin> g_plugins;
 static std::deque<PluginEvent> g_events;
 static Plugin* g_menuOwner = nullptr;
 static int g_nextMenuId = 1;
-static const char* g_hostVersion = "0.0.38";
+static const char* g_hostVersion = "0.0.39";
 
 // 插件可能传 GBK（易语言/VC 默认代码页），也可能传 UTF-8。
 // 合法 UTF-8 原样保留，否则按 GBK 转成 UTF-8，避免菜单/日志乱码。

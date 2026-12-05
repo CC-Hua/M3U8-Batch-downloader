@@ -98,7 +98,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.38";
+    return L"v0.0.39";
 }
 static std::wstring VersionString() {
     return AppVersion();

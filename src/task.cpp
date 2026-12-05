@@ -1192,8 +1192,12 @@ void DownloadTask::RunInternal() {
         for (int s = 0; s < 64; ++s) {
             if (pool[s] && pool[s]->JoinFor(0)) pool[s].reset();
         }
-        for (int s = 0; s < target; ++s) {
-            if (!pool[s]) launchWorker(s);
+        // 所有分片都已分配完时不能再补 worker。否则 worker 退出后会被反复
+        // 重新拉起，任务会卡在“100% 执行中”，永远到不了合并阶段。
+        if (next.load() < (int)pl.segments.size()) {
+            for (int s = 0; s < target; ++s) {
+                if (!pool[s]) launchWorker(s);
+            }
         }
         bool alive = false;
         for (int s = 0; s < 64; ++s) {
