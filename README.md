@@ -14,6 +14,8 @@
 
 源码仓库：<https://github.com/CC-Hua/M3U8-Batch-downloader>
 
+![M3U8 批量下载器功能预览](docs/preview.gif)
+
 ## 产物与运行
 
 ```text
