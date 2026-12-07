@@ -5,7 +5,7 @@ LDFLAGS := -mwindows -municode -static -static-libgcc -static-libstdc++ -lwinhtt
 SRC := src/main.cpp src/util.cpp src/aes.cpp src/http_client.cpp src/m3u8.cpp src/task.cpp src/http_server.cpp src/ui.cpp src/aria2_client.cpp src/shutdown.cpp src/plugin_bridge.cpp src/merge_dialog.cpp src/extra_dialogs.cpp
 OBJ := $(patsubst src/%.cpp,build/%.o,$(SRC))
 RES := build/app_res.o
-TARGET := dist/M3U8_Rewrite_v0.0.39.exe
+TARGET := dist/M3U8_Rewrite_v0.0.40.exe
 
 all: $(TARGET)
 

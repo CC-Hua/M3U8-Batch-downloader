@@ -98,7 +98,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.39";
+    return L"v0.0.40";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -1353,12 +1353,30 @@ static std::wstring DisplayTaskUrl(const std::wstring& url) {
     if (IsFolderTaskUrl(url)) return L"[下载目录] " + FolderTaskPath(url);
     return url;
 }
+static void RestoreListTopIndex(HWND list, int top) {
+    if (!list || top <= 0) return;
+    int current = ListView_GetTopIndex(list);
+    if (current < 0 || current == top) return;
+    int rowH = 20;
+    RECT r{};
+    if (ListView_GetItemRect(list, 0, &r, LVIR_BOUNDS)) {
+        int h = r.bottom - r.top;
+        if (h > 0) rowH = h;
+    }
+    SendMessageW(list, LVM_SCROLL, 0, (top - current) * rowH);
+}
+
 void MainWindow::RefreshQueue() {
     if (updating_) return;
     updating_ = true;
     int selId = selected_ ? selected_->Id() : -1;
     HWND list = activeTab_ == 0 ? hQueue_ : hFailQueue_;
     auto& vec = activeTab_ == 0 ? queue_ : failed_;
+    // 重建 ListView 会清掉滚动位置和行选中状态。先记下旧位置，重建后恢复，
+    // 避免删除/完成任务时列表自动跳回顶部。
+    const int oldTop = ListView_GetTopIndex(list);
+    const int oldSelRow = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+    const int oldListSelId = (oldSelRow >= 0 && oldSelRow < (int)vec.size()) ? vec[oldSelRow]->Id() : -1;
     int count = ListView_GetItemCount(list);
     bool rebuild = (count != (int)vec.size());
     if (!rebuild) {
@@ -1366,6 +1384,7 @@ void MainWindow::RefreshQueue() {
             if (!SameListText(list, (int)i, 0, DisplayTaskUrl(vec[i]->Url()))) { rebuild = true; break; }
         }
     }
+    int selectionRow = -1;
     if (rebuild) {
         SendMessageW(list, WM_SETREDRAW, FALSE, 0);
         ListView_DeleteAllItems(list);
@@ -1384,15 +1403,41 @@ void MainWindow::RefreshQueue() {
         }
         if (selId >= 0) {
             for (size_t i = 0; i < vec.size(); ++i) if (vec[i]->Id() == selId) {
+                selectionRow = (int)i;
                 ListView_SetItemState(list, (int)i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
                 break;
             }
         }
+        // 删除当前选中任务后，选中原位置的下一条；删的是最后一条则选中新的最后一条。
+        if (selectionRow < 0 && !vec.empty()) {
+            int row = oldSelRow;
+            if (row < 0) row = 0;
+            if (row >= (int)vec.size()) row = (int)vec.size() - 1;
+            selected_ = vec[row];
+            selectionRow = row;
+            ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        }
+        // 恢复滚动位置；只有“新增任务成为当前选中项”时才把它滚进视野。
+        // 删除/完成任务时 selected_ 已重置，必须最后再恢复一次 top，
+        // 避免 ListView_SetItemState 把列表带回顶部。
+        int top = oldTop;
+        if (top < 0) top = 0;
+        if (!vec.empty() && top >= (int)vec.size()) top = (int)vec.size() - 1;
+        bool ensureNewSelection = (selId >= 0 && selectionRow >= 0 && vec[selectionRow]->Id() == selId &&
+                                   selId != oldListSelId);
         SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        // 必须在恢复重绘后滚动；WM_SETREDRAW=FALSE 期间 LVM_SCROLL /
+        // ListView_EnsureVisible 不会更新 ListView 的 top index，
+        // 删除任务时会跳回顶部，新增任务也可能不在视野内。
+        if (ensureNewSelection) {
+            ListView_EnsureVisible(list, selectionRow, FALSE);
+        } else if (!vec.empty()) {
+            RestoreListTopIndex(list, top);
+        }
         InvalidateRect(list, nullptr, FALSE);
         RECT cr{}; GetClientRect(hwnd_, &cr);
-        RECT top{ 0, 0, cr.right, DpiScale(LIST_Y, dpi_) };
-        InvalidateRect(hwnd_, &top, FALSE);
+        RECT topRect{ 0, 0, cr.right, DpiScale(LIST_Y, dpi_) };
+        InvalidateRect(hwnd_, &topRect, FALSE);
     } else {
         for (size_t i = 0; i < vec.size(); ++i) {
             auto& t = vec[i];
@@ -1409,8 +1454,12 @@ void MainWindow::RefreshQueue() {
             for (auto& t : vec) if (t->Id() == selected_->Id()) { found = true; break; }
         }
         if (!found) {
-            selected_ = vec[0];
-            ListView_SetItemState(list, 0, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            int row = oldSelRow;
+            if (row < 0) row = 0;
+            if (row >= (int)vec.size()) row = (int)vec.size() - 1;
+            selected_ = vec[row];
+            ListView_SetItemState(list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            if (oldTop >= 0) RestoreListTopIndex(list, std::min(oldTop, (int)vec.size() - 1));
         }
     }
     updating_ = false;
@@ -1761,12 +1810,20 @@ void MainWindow::PauseAll() {
     RefreshDetail();
     RefreshStatus();
 }
+static bool IsDownloadSlotTask(const std::shared_ptr<DownloadTask>& t) {
+    if (!t || t->IsPaused()) return false;
+    TaskState s = t->State();
+    // “同时下载任务数”只限制解析/下载阶段。合并/转码仍占用任务线程，
+    // 但不应阻塞下一批下载，否则会表现为一批全部下载完才继续下一批。
+    return s == TaskState::Parsing || s == TaskState::Downloading;
+}
+
 int MainWindow::ActiveTaskCount() const {
     int active = 0;
     for (auto& q : queue_) {
         // 手动暂停和因并发限制处于等待态的任务都不占任务槽位；
         // 手动暂停任务仍保留 worker，右键“继续”或“全部开始”后从原进度恢复。
-        if (q->IsActive() && !q->IsPaused()) active++;
+        if (IsDownloadSlotTask(q)) active++;
     }
     return active;
 }
@@ -1774,22 +1831,13 @@ int MainWindow::ActiveTaskCount() const {
 void MainWindow::EnforceTaskLimit() {
     int active = ActiveTaskCount();
     // 调小任务并发：优先暂停较新的执行中任务，保留较早任务的进度。
+    // 调大并发不在这里恢复任务；统一由 PumpTasks 按队列顺序补位，
+    // 避免恢复顺序和用户看到的队列顺序不一致。
     if (active > maxTasks_) {
         for (auto it = queue_.rbegin(); it != queue_.rend() && active > maxTasks_; ++it) {
             auto& t = *it;
-            if (!t->IsActive() || t->IsPaused()) continue;
+            if (!IsDownloadSlotTask(t)) continue;
             if (t->PauseForLimit()) active--;
-        }
-    }
-    // 调大任务并发：先恢复因限制暂停的任务，再让 PumpTasks 启动等待任务。
-    active = ActiveTaskCount();
-    if (active < maxTasks_) {
-        for (auto& t : queue_) {
-            if (active >= maxTasks_) break;
-            if (t->IsLimitPaused()) {
-                t->Resume();
-                active++;
-            }
         }
     }
 }
@@ -1803,11 +1851,22 @@ void MainWindow::PumpTasks() {
     // 复制队列快照：StartTask 可能弹出“手动选择码流”模态框，期间定时器会重入。
     std::vector<std::shared_ptr<DownloadTask>> snapshot = queue_;
     for (auto& t : snapshot) {
-        if (t->State() != TaskState::Waiting || !t->AutoStart()) continue;
+        if (IsDownloadSlotTask(t)) continue;
         if (std::find(queue_.begin(), queue_.end(), t) == queue_.end()) continue;
-        if (IsFolderTaskUrl(t->Url())) { StartTask(t); continue; }
+        if (IsFolderTaskUrl(t->Url())) {
+            // 目录任务不占下载槽位，加入队列后由调度器立即切换输出目录。
+            if (t->State() == TaskState::Waiting) StartTask(t);
+            continue;
+        }
+        if (t->State() != TaskState::Waiting) continue;
+        if (t->IsAudioChild() && !t->AutoStart()) continue;
         if (ActiveTaskCount() >= maxTasks_) break;
-        StartTask(t);
+        if (t->IsLimitPaused()) {
+            // 因并发限制暂停的任务保留 worker 和已下载分片，直接恢复原进度。
+            t->Resume();
+            continue;
+        }
+        if (t->AutoStart()) StartTask(t);
     }
     pumping_ = false;
 }
@@ -2356,7 +2415,7 @@ void MainWindow::UpdateAria2Concurrency() {
     int total = tasks * segments;
     int activeSegments = 0;
     for (auto& q : queue_) {
-        if (q->IsActive() && !q->IsPaused()) activeSegments += std::max(1, q->Options().segmentThreads);
+        if (IsDownloadSlotTask(q)) activeSegments += std::max(1, q->Options().segmentThreads);
     }
     total = std::max(total, activeSegments);
     if (total > 256) total = 256;
@@ -3658,6 +3717,13 @@ void MainWindow::OnHttpTask(HttpTask* t) {
     if (!t->customKey.empty()) o.customKey = t->customKey;
     if (t->ignoreFail) o.ignoreFailed = true;
     AddTask(t->name.empty() ? BaseNameForTask(t->url) : t->name, t->url, o, true);
+    // HTTP / catcatch 提交视为“启动当前队列”：一并放行手工添加后仍停在
+    // “等待中”的任务。否则 HTTP 任务单独执行完后，手工任务会一直不动。
+    // 只标记等待任务，不强行恢复用户手动暂停的任务。
+    for (auto& q : queue_) {
+        if (q->State() == TaskState::Waiting && !q->IsAudioChild()) q->SetAutoStart(true);
+    }
+    PumpTasks();
     delete t;
 }
 std::string MainWindow::BuildInfoJson() {
