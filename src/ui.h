@@ -70,8 +70,9 @@ private:
     void ShowUpdateLogDialog();
     void StartUpdateCheck(bool manual);
     void HandleUpdateCheckResult(bool success, bool manual, const std::wstring& latestTag,
-        const std::wstring& releaseUrl, const std::wstring& error);
-    void ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl);
+        const std::wstring& releaseUrl, const std::wstring& notes, const std::wstring& error);
+    void ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl,
+        const std::wstring& notes);
     void SetStartupUpdateStatus(const std::wstring& status);
     void ShowPluginDialog();
     void PopulatePluginDialog(HWND dlg);

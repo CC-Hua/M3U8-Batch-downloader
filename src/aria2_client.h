@@ -21,7 +21,7 @@ public:
                   const std::wstring& fullPath,
                   const std::vector<std::wstring>& headers,
                   const std::wstring& proxy,
-                  std::function<void(int)> progress,
+                  std::function<void(int)> progress,   // 0-10000，万分之一为基准
                   std::function<void(int64_t)> bytes,
                   std::function<bool()> canceled,
                   std::wstring& err);

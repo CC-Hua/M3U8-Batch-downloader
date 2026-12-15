@@ -311,8 +311,9 @@ void DownloadTask::UpdateSegment(int index, const std::wstring& status, int prog
         if (status == L"失败" && progress <= 0) progress = segments_[index].progress;
         segments_[index].status = status;
         segments_[index].progress = progress;
+        // progress 以万分之一为基准（0-10000），显示保留两位小数，例如 92.21%。
         wchar_t buf[32];
-        swprintf_s(buf, L"%d%%", progress);
+        swprintf_s(buf, L"%.2f%%", progress / 100.0);
         segments_[index].pct = buf;
     }
 }
@@ -485,7 +486,7 @@ bool DownloadTask::DownloadSegment(const M3U8Segment& seg, const std::wstring& p
     bool downloaded = false;
     if (!seg.localPath.empty() && (seg.localPath.rfind(L"http", 0) != 0)) {
         if (!CopyFileW(seg.localPath.c_str(), path.c_str(), FALSE)) { err = L"复制本地分片失败"; return false; }
-        if (progressCb) progressCb(100);
+        if (progressCb) progressCb(10000);
         downloaded = true;
     } else {
         WaitForNetwork();
@@ -517,13 +518,13 @@ bool DownloadTask::DownloadSegment(const M3U8Segment& seg, const std::wstring& p
                 if (delta > 0) networkBytes_.fetch_add((ULONGLONG)delta);
                 ThrottleBytes(delta);
                 if (progressCb && total > 0) {
-                    int p = (int)std::min<int64_t>(100, received * 100 / total);
+                    int p = (int)std::min<int64_t>(10000, received * 10000 / total);
                     progressCb(p);
                 }
                 return true;
             };
             if (!HttpDownload(real, path, opt_.headers, seg.rangeStart, seg.rangeEnd, progress, err, &status)) return false;
-            if (progressCb) progressCb(100);
+            if (progressCb) progressCb(10000);
         }
     }
     if (key && !key->empty() && opt_.decryptEnabled) {
@@ -943,7 +944,7 @@ void DownloadTask::RunInternal() {
     }
     std::vector<SegmentView> segs;
     for (size_t i = 0; i < pl.segments.size(); ++i) {
-        segs.push_back({ std::to_wstring(i + 1) + L".xyyx", L"等待", 0, L"0%" });
+        segs.push_back({ std::to_wstring(i + 1) + L".xyyx", L"等待", 0, L"0.00%" });
     }
     SetSegments(std::move(segs));
     LogLine(L"启动下载,可查看左侧下载状态");
@@ -981,8 +982,15 @@ void DownloadTask::RunInternal() {
             mapPath.clear();
         }
     }
-    SetState(paused_ ? TaskState::Paused : TaskState::Downloading);
-    SetMessage(paused_ ? L"已暂停" : L"执行中");
+    // 因“同时下载任务数”让出槽位（limitPaused_）时保持“等待中”，由调度器补位后恢复原进度；
+    // 若在这里跟随 paused_ 落到“已暂停”，该任务就再也等不到自动补位，表现为偶发的暂停态。
+    if (limitPaused_) {
+        SetState(TaskState::Waiting);
+        SetMessage(L"等待中");
+    } else {
+        SetState(paused_ ? TaskState::Paused : TaskState::Downloading);
+        SetMessage(paused_ ? L"已暂停" : L"执行中");
+    }
     ULONGLONG downloadStart = GetTickCount64();
     std::atomic<int> next{0};
     std::wstring pluginDomain;
@@ -1178,7 +1186,7 @@ void DownloadTask::RunInternal() {
                     int done = ++completed_;
                     int p = total_ > 0 ? (int)(100LL * done / total_) : 0;
                     progress_ = p;
-                    UpdateSegment(i, L"完成", 100);
+                    UpdateSegment(i, L"完成", 10000);
                 }
             }
         })) {

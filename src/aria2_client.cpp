@@ -266,7 +266,8 @@ bool Aria2Client::Download(const std::wstring& url,
             return false;
         }
         if (total > 0 && progress) {
-            int pct = (int)(completed * 100LL / total);
+            // 与调用方约定统一用万分之一为基准（0-10000），便于分片列表显示两位小数。
+            int pct = (int)(completed * 10000LL / total);
             if (pct != lastPct) { lastPct = pct; progress(pct); }
         }
         if (GetTickCount64() - started > 15ULL * 60ULL * 1000ULL) {
@@ -279,7 +280,7 @@ bool Aria2Client::Download(const std::wstring& url,
     // 去掉 aria2 的 .aria2 控制文件；某些异常退出会留下它。
     DeleteFileW((fullPath + L".aria2").c_str());
     if (!FileExists(fullPath)) { err = L"aria2 完成后文件不存在"; return false; }
-    if (progress) progress(100);
+    if (progress) progress(10000);
     return true;
 }
 

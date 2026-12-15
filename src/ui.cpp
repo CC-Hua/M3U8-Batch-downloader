@@ -51,6 +51,7 @@ struct UpdateCheckResult {
     bool manual = false;
     std::wstring latestTag;
     std::wstring releaseUrl;
+    std::wstring notes;   // Release 正文，摘要后显示在更新提示里
     std::wstring error;
 };
 
@@ -98,7 +99,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.40";
+    return L"v0.0.41";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -195,6 +196,102 @@ static void OpenReleasePage(HWND owner, const std::wstring& url) {
     }
 }
 
+// 去掉行内的 Markdown 标记（加粗、代码、图片、链接），只留可读文字。
+static std::wstring StripMarkdownInline(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        wchar_t c = s[i];
+        if (c == L'*' || c == L'`' || c == L'~') { ++i; continue; }
+        if (c == L'!' && i + 1 < s.size() && s[i + 1] == L'[') { ++i; continue; }
+        if (c == L'[') {
+            size_t close = s.find(L']', i + 1);
+            if (close != std::wstring::npos) {
+                std::wstring label = s.substr(i + 1, close - i - 1);
+                size_t paren = close + 1;
+                if (paren < s.size() && s[paren] == L'(') {
+                    size_t rp = s.find(L')', paren);
+                    if (rp != std::wstring::npos) { out += label; i = rp + 1; continue; }
+                }
+                out += label;
+                i = close + 1;
+                continue;
+            }
+        }
+        out.push_back(c);
+        ++i;
+    }
+    return TrimW(out);
+}
+
+// GitHub Release 正文是 Markdown 发版说明，更新提示里只保留开头几行要点，
+// 去掉标题井号、列表符号和链接语法，避免整段说明撑满对话框。
+static std::wstring SummarizeReleaseNotes(const std::wstring& body, size_t maxLines = 7, size_t maxChars = 300) {
+    if (TrimW(body).empty()) return L"";
+    std::wstring text = body;
+    // 统一换行，并去掉可能出现的 HTML 注释。
+    std::wstring norm;
+    norm.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r') {
+            norm.push_back(L'\n');
+            if (i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+        } else {
+            norm.push_back(text[i]);
+        }
+    }
+    for (;;) {
+        size_t b = norm.find(L"<!--");
+        if (b == std::wstring::npos) break;
+        size_t e = norm.find(L"-->", b);
+        if (e == std::wstring::npos) { norm.erase(b); break; }
+        norm.erase(b, e - b + 3);
+    }
+
+    std::vector<std::wstring> linesOut;
+    std::vector<bool> headingOut;
+    bool truncated = false;
+    size_t totalChars = 0;
+    for (auto& raw : SplitW(norm, L'\n')) {
+        std::wstring line = TrimW(raw);
+        if (line.empty()) continue;
+        if (line == L"---" || line == L"***" || line == L"___") continue;
+        // Markdown 表格（产物/哈希表之类）在提示里没有意义，直接跳过。
+        if (line[0] == L'|') continue;
+        bool heading = false;
+        if (line[0] == L'#') {
+            size_t k = 0;
+            while (k < line.size() && line[k] == L'#') ++k;
+            // 一级标题就是版本标题，对话框里已经显示版本号，跳过。
+            if (k == 1) continue;
+            line = TrimW(line.substr(k));
+            heading = true;
+        } else if (line.rfind(L"- ", 0) == 0 || line.rfind(L"* ", 0) == 0 || line.rfind(L"+ ", 0) == 0) {
+            line = L"· " + TrimW(line.substr(2));
+        }
+        line = StripMarkdownInline(line);
+        if (line.empty()) continue;
+        if (!linesOut.empty() && totalChars + 1 + line.size() > maxChars) { truncated = true; break; }
+        totalChars += line.size() + (linesOut.empty() ? 0 : 1);
+        linesOut.push_back(line);
+        headingOut.push_back(heading);
+        if (linesOut.size() >= maxLines) { truncated = true; break; }
+    }
+    // 结尾如果只剩一个小标题（后面的内容被截掉或本来就是空节），把它去掉，
+    // 避免提示里出现孤零零的“产物”“验证结果”。
+    while (!linesOut.empty() && headingOut.back()) {
+        linesOut.pop_back();
+        headingOut.pop_back();
+    }
+    std::wstring result;
+    for (size_t i = 0; i < linesOut.size(); ++i) {
+        if (i) result += L"\r\n";
+        result += linesOut[i];
+    }
+    if (truncated && !result.empty()) result += L"\r\n…";
+    return result;
+}
+
 static DWORD WINAPI UpdateCheckThreadProc(LPVOID param) {
     auto* ctx = (UpdateThreadContext*)param;
     HWND hwnd = ctx->hwnd;
@@ -216,7 +313,7 @@ static DWORD WINAPI UpdateCheckThreadProc(LPVOID param) {
     } else if (response.status != 200) {
         result->error = L"HTTP " + std::to_wstring(response.status);
     } else {
-        std::string tag, url;
+        std::string tag, url, body;
         if (!JsonExtractString(response.body, "tag_name", tag) || tag.empty()) {
             result->error = L"返回内容缺少版本号";
         } else {
@@ -225,6 +322,10 @@ static DWORD WINAPI UpdateCheckThreadProc(LPVOID param) {
                 result->releaseUrl = L"https://github.com/CC-Hua/M3U8-Batch-downloader/releases/latest";
             } else {
                 result->releaseUrl = Utf8ToWide(url);
+            }
+            // 正文可选：老 Release 或接口未返回 body 时留空，提示里就不显示更新内容段。
+            if (JsonExtractString(response.body, "body", body) && !body.empty()) {
+                result->notes = SummarizeReleaseNotes(Utf8ToWide(body));
             }
             result->success = true;
         }
@@ -887,9 +988,10 @@ void MainWindow::CreateControls() {
         col.pszText = const_cast<wchar_t*>(L"失败原因");
         ListView_SetColumn(hFailQueue_, 2, &col);
     }
+    // 按钮从左到右：清空队列 / 全部暂停 / 全部开始，创建顺序与视觉顺序一致以保持 Tab 走位。
     hClear_ = mk(L"BUTTON", L"清空队列", BS_PUSHBUTTON, 1103);
-    hStart_ = mk(L"BUTTON", L"全部开始", BS_PUSHBUTTON, 1104);
     hPause_ = mk(L"BUTTON", L"全部暂停", BS_PUSHBUTTON, 1109);
+    hStart_ = mk(L"BUTTON", L"全部开始", BS_PUSHBUTTON, 1104);
     hDetailGroup_ = mk(L"BUTTON", L"执行详情", BS_GROUPBOX, 1105);
 
     hFrag_ = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL, 0, 0, 10, 10, hwnd_, (HMENU)1106, inst_, nullptr);
@@ -966,21 +1068,42 @@ void MainWindow::Layout() {
     int queueLinkW = DpiScale(90, d);
     int queueStatusW = DpiScale(60, d);
     int queueNameW = std::max(DpiScale(150, d), (int)qr.right - queueLinkW - queueStatusW - 2);
-    for (HWND h : { hQueue_, hFailQueue_ }) {
-        ListView_SetColumnWidth(h, 0, queueLinkW);
-        ListView_SetColumnWidth(h, 1, queueNameW);
-        ListView_SetColumnWidth(h, 2, queueStatusW);
+    // 失败队列第 3 列是“失败原因”：按表头文字实测宽度 + 表头左右内边距（见 PaintListHeader
+    // 的 6px/3px）收紧到刚好放得下，不留空白；单元格里的长文本按默认省略显示，完整内容看悬停提示。
+    int failReasonW = DpiScale(88, d);
+    if (font_) {
+        HDC dc = GetDC(hwnd_);
+        if (dc) {
+            HFONT oldFont = (HFONT)SelectObject(dc, font_);
+            SIZE sz{};
+            if (GetTextExtentPoint32W(dc, L"失败原因", 4, &sz) && sz.cx > 0) {
+                failReasonW = (int)sz.cx + 6 + 3 + 2;
+            }
+            SelectObject(dc, oldFont);
+            ReleaseDC(hwnd_, dc);
+        }
     }
+    int failNameW = (int)qr.right - queueLinkW - failReasonW - 2;
+    if (failNameW < DpiScale(110, d)) {
+        failNameW = DpiScale(110, d);
+        failReasonW = std::max(DpiScale(96, d), (int)qr.right - queueLinkW - failNameW - 2);
+    }
+    ListView_SetColumnWidth(hQueue_, 0, queueLinkW);
+    ListView_SetColumnWidth(hQueue_, 1, queueNameW);
+    ListView_SetColumnWidth(hQueue_, 2, queueStatusW);
+    ListView_SetColumnWidth(hFailQueue_, 0, queueLinkW);
+    ListView_SetColumnWidth(hFailQueue_, 1, failNameW);
+    ListView_SetColumnWidth(hFailQueue_, 2, failReasonW);
 
     int btnRight = lw - 7;
     int clearW = 68, startW = 76, pauseW = 76, gap = 6;
     int buttonH = 28;
-    int xPause = btnRight - pauseW;
-    int xStart = xPause - gap - startW;
-    int xClear = xStart - gap - clearW;
+    int xStart = btnRight - startW;
+    int xPause = xStart - gap - pauseW;
+    int xClear = xPause - gap - clearW;
     M(hClear_, xClear, buttonsY, clearW, buttonH);
-    M(hStart_, xStart, buttonsY, startW, buttonH);
     M(hPause_, xPause, buttonsY, pauseW, buttonH);
+    M(hStart_, xStart, buttonsY, startW, buttonH);
 
     int detailH = lh - detailTop - 32;
     if (detailH < 150) detailH = 150;
@@ -1500,7 +1623,7 @@ void MainWindow::RefreshDetail() {
     std::vector<SegmentView> segs;
     segs.reserve(all.size());
     for (auto& s : all) {
-        if (s.progress >= 100 || s.status == L"完成") continue;
+        if (s.progress >= 10000 || s.status == L"完成") continue;
         segs.push_back(s);
     }
     bool sizeChanged = taskChanged || (segs.size() != detailSegments_.size());
@@ -1858,7 +1981,9 @@ void MainWindow::PumpTasks() {
             if (t->State() == TaskState::Waiting) StartTask(t);
             continue;
         }
-        if (t->State() != TaskState::Waiting) continue;
+        // 让位等待的任务可能停在 Waiting（解析中让位）或 Paused（旧状态残留）两种形态，
+        // 只要带 limitPaused_ 标记都应自动补位，不再依赖当前状态。
+        if (t->State() != TaskState::Waiting && !t->IsLimitPaused()) continue;
         if (t->IsAudioChild() && !t->AutoStart()) continue;
         if (ActiveTaskCount() >= maxTasks_) break;
         if (t->IsLimitPaused()) {
@@ -2122,7 +2247,7 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         updateCheckInProgress_ = false;
         if (result) {
             HandleUpdateCheckResult(result->success, result->manual, result->latestTag,
-                result->releaseUrl, result->error);
+                result->releaseUrl, result->notes, result->error);
             delete result;
         }
         return 0;
@@ -2788,7 +2913,7 @@ void MainWindow::StartUpdateCheck(bool manual) {
 }
 
 void MainWindow::HandleUpdateCheckResult(bool success, bool manual, const std::wstring& latestTag,
-    const std::wstring& releaseUrl, const std::wstring& error) {
+    const std::wstring& releaseUrl, const std::wstring& notes, const std::wstring& error) {
     if (!success) {
         SetStartupUpdateStatus(L"检查失败");
         if (manual) {
@@ -2814,15 +2939,17 @@ void MainWindow::HandleUpdateCheckResult(bool success, bool manual, const std::w
         SetStartupUpdateStatus(L"已忽略 " + displayTag);
         return;
     }
-    ShowUpdateAvailableDialog(tag, releaseUrl);
+    ShowUpdateAvailableDialog(tag, releaseUrl, notes);
 }
 
-void MainWindow::ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl) {
+void MainWindow::ShowUpdateAvailableDialog(const std::wstring& latestTag, const std::wstring& releaseUrl,
+    const std::wstring& notes) {
     const std::wstring displayTag = DisplayVersionTag(latestTag);
     const std::wstring mainInstruction = L"发现新版本 " + displayTag;
-    const std::wstring content = L"当前版本：" + VersionString()
-        + L"\r\n最新版本：" + displayTag
-        + L"\r\n\r\n选择“忽略本次更新”后，同一版本不再提示；更高版本仍会提示。";
+    std::wstring content = L"当前版本：" + VersionString()
+        + L"\r\n最新版本：" + displayTag;
+    if (!notes.empty()) content += L"\r\n\r\n更新内容：\r\n" + notes;
+    content += L"\r\n\r\n选择“忽略本次更新”后，同一版本不再提示；更高版本仍会提示。";
 
     TASKDIALOG_BUTTON buttons[] = {
         { 1001, L"打开下载页" },
@@ -3748,8 +3875,10 @@ void MainWindow::MoveFailedToQueue(const std::shared_ptr<DownloadTask>& t) {
     if (it == failed_.end()) return;
     failed_.erase(it);
     queue_.push_back(t);
-    BeginNewTaskLog();
-    t->Start();
+    selected_ = t;
+    // 走统一启动入口：并发槽位、全部暂停、手动选码流和日志分段都由 StartTask 处理，
+    // 直接 Start() 会绕过并发限制，任务可能在解析阶段被让位后停在暂停态。
+    StartTask(t);
     SaveBackup();
     RefreshQueue();
     RefreshDetail();

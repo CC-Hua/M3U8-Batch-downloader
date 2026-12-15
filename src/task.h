@@ -22,8 +22,8 @@ enum MergeMode : int {
 struct SegmentView {
     std::wstring name;
     std::wstring status;
-    int progress = 0;
-    std::wstring pct = L"0%";
+    int progress = 0;              // 0-10000，万分之一为基准，显示为两位小数百分比
+    std::wstring pct = L"0.00%";
 };
 struct TaskOptions {
     bool ignoreFailed = true;
