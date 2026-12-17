@@ -1,6 +1,6 @@
 # M3U8 批量下载器 重制版
 
-当前版本：`v0.0.40`  
+当前版本：`v0.0.42`  
 适用平台：Windows 10/11 64 位  
 发布者：CCHua
 
@@ -20,7 +20,7 @@
 
 ```text
 dist/
-  M3U8_Rewrite_v0.0.40.exe     主程序
+  M3U8_Rewrite_v0.0.42.exe     主程序
   plugin_host.exe              32 位插件宿主（加载 .dxy 插件，必须与主程序同级）
   ffmpeg.exe                   合并 MP4/FLV 所需（原版同款，约 11 MB）
   aria2c.exe                   原版同款 aria2 1.37.0（约 5.4 MB）
@@ -35,9 +35,9 @@ dist/
   output/                      下载目录（首次启动自动创建）
 ```
 
-直接运行 `M3U8_Rewrite_v0.0.40.exe` 即可。首次运行会在 exe 目录补全 `Cache`、`output`、`plugin` 和备份文件；`ffmpeg.exe`、`aria2c.exe` 必须与主程序同级。
+直接运行 `M3U8_Rewrite_v0.0.42.exe` 即可。首次运行会在 exe 目录补全 `Cache`、`output`、`plugin` 和备份文件；`ffmpeg.exe`、`aria2c.exe` 必须与主程序同级。
 
-发布包 `M3U8_Rewrite_v0.0.40_release.zip` 只包含程序与运行依赖，不含说明文档和截图。若要换目录，整个 `dist` 一起复制。
+发布包 `M3U8_Rewrite_v0.0.42_release.zip` 只包含程序与运行依赖，不含说明文档和截图。若要换目录，整个 `dist` 一起复制。
 
 ## 依赖说明
 
@@ -104,7 +104,7 @@ dist/
 
 ## 与原版的对比
 
-| 项目 | 原版 V1.4.8 | 重制版 v0.0.40 |
+| 项目 | 原版 V1.4.8 | 重制版 v0.0.42 |
 | --- | --- | --- |
 | 实现 | 易语言静态编译 | C++17 / Win32，64 位静态链接 |
 | 运行依赖 | 原版自带运行环境 | 不依赖 .NET/Python/VC++ 运行库 |
@@ -179,7 +179,7 @@ dist/
 .\build\build.ps1
 ```
 
-产物在 `dist\M3U8_Rewrite_v0.0.40.exe`。
+产物在 `dist\M3U8_Rewrite_v0.0.42.exe`。
 
 ## 验证
 

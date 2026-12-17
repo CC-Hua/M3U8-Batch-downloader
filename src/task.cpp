@@ -349,6 +349,21 @@ std::wstring DownloadTask::ResolveOutputDir() const {
     return out;
 }
 
+// 判断 M3U8 / KEY 读取失败是否属于网络抖动，可自动重试。
+// HTTP 4xx（除 408/429）通常是地址错误或已失效，重试没有意义。
+static bool IsTransientFetchError(const std::wstring& err) {
+    if (err.rfind(L"HTTP 状态 ", 0) == 0) {
+        int code = _wtoi(err.c_str() + 8);
+        return code == 408 || code == 429 || code >= 500;
+    }
+    static const wchar_t* transient[] = {
+        L"连接服务器失败", L"发送 HTTP 请求失败", L"接收 HTTP 响应失败",
+        L"读取 HTTP 状态失败", L"读取响应失败", L"读取响应数据失败", L"初始化 WinHTTP 失败"
+    };
+    for (auto s : transient) if (err == s) return true;
+    return false;
+}
+
 std::string DownloadTask::FetchPlaylistText(const std::wstring& url, std::wstring& finalUrl, std::vector<std::wstring>& headers, std::wstring& err) {
     finalUrl = url;
     if (FileExists(url)) {
@@ -398,8 +413,21 @@ bool DownloadTask::FetchPlaylist(const std::wstring& url, M3U8Playlist& pl, std:
     if (cancel_) { err = L"已取消"; return false; }
     std::wstring finalUrl;
     std::vector<std::wstring> headers = opt_.headers;
-    std::string text = FetchPlaylistText(url, finalUrl, headers, err);
-    if (text.empty()) return false;
+    // M3U8 主列表网络抖动时自动重试（例如批量添加任务时服务器重置连接），
+    // 避免任务直接进入失败队列并停在 0%。
+    std::string text;
+    const int maxAttempts = 3;
+    for (int attempt = 1; ; ++attempt) {
+        err.clear();
+        text = FetchPlaylistText(url, finalUrl, headers, err);
+        if (!text.empty()) break;
+        if (cancel_) { err = L"已取消"; return false; }
+        if (attempt >= maxAttempts || !IsTransientFetchError(err)) return false;
+        LogLine(L"读取M3U8失败（" + err + L"），" + std::to_wstring(attempt) + L"/" + std::to_wstring(maxAttempts - 1) + L" 次重试等待中");
+        for (int waited = 0; waited < 800 * attempt && !cancel_; waited += 100) Sleep(100);
+        if (cancel_) { err = L"已取消"; return false; }
+        WaitForNetwork();
+    }
     if (!ParseM3U8Text(text, finalUrl, pl, err)) return false;
     if (pl.master) {
         M3U8Variant chosen;
@@ -472,9 +500,16 @@ bool DownloadTask::DownloadKey(const std::wstring& uri, std::vector<uint8_t>& ke
     WaitForNetwork();
     if (cancel_) { err = L"已取消"; return false; }
     HttpResult r;
-    if (!HttpGet(uri, opt_.headers, r, err, 1024 * 1024) || r.status != 200) {
+    const int maxAttempts = 3;
+    for (int attempt = 1; ; ++attempt) {
+        err.clear();
+        r = HttpResult{};
+        if (HttpGet(uri, opt_.headers, r, err, 1024 * 1024) && r.status == 200) break;
         if (err.empty()) err = L"下载KEY失败";
-        return false;
+        if (cancel_ || attempt >= maxAttempts || !IsTransientFetchError(err)) return false;
+        for (int waited = 0; waited < 500 * attempt && !cancel_; waited += 100) Sleep(100);
+        if (cancel_) { err = L"已取消"; return false; }
+        WaitForNetwork();
     }
     if (r.body.size() != 16) { err = L"KEY长度不是16字节"; return false; }
     key.assign(r.body.begin(), r.body.end());

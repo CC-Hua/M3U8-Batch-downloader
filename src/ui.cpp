@@ -99,7 +99,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.41";
+    return L"v0.0.42";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -1349,7 +1349,11 @@ void MainWindow::OnTimer() {
             continue;
         }
         if (t->State() == TaskState::Failed) {
-            Logger::Inst().Line(L"任务失败：" + t->Message());
+            // 任务消息本身以“失败：”开头，日志前缀已写“任务失败：”，去掉重复前缀。
+            std::wstring failMsg = t->Message();
+            const std::wstring failPrefix = L"失败：";
+            if (failMsg.rfind(failPrefix, 0) == 0) failMsg = failMsg.substr(failPrefix.size());
+            Logger::Inst().Line(L"任务失败：" + failMsg);
             if (selected_ == t) { retainLog_ = true; selected_.reset(); }
             int parentId = t->Id();
             failed_.push_back(t);
