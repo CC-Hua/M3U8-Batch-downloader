@@ -2783,18 +2783,130 @@ void MainWindow::ParseStartupArgs() {
     }
 }
 
+static const wchar_t* kRepoUrl = L"https://github.com/CC-Hua/M3U8-Batch-downloader";
+
+// SysLink 不会自己打开网页，需要在父窗口的 WM_NOTIFY 里取链接地址并调用默认浏览器。
+static bool HandleSysLinkNotify(LPARAM lp) {
+    auto nh = (NMHDR*)lp;
+    if (!nh) return false;
+    if (nh->code == NM_CLICK || nh->code == NM_RETURN) {
+        auto nl = (NMLINK*)lp;
+        std::wstring url = nl->item.szUrl;
+        if (!url.empty()) {
+            ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return true;
+    }
+    return false;
+}
+
+struct AboutDlgCtx { bool done = false; };
+static LRESULT CALLBACK AboutDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto ctx = (AboutDlgCtx*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (msg == WM_NCCREATE) {
+        auto cs = (CREATESTRUCTW*)lp;
+        ctx = (AboutDlgCtx*)cs->lpCreateParams;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)ctx);
+        return DefWindowProcW(h, msg, wp, lp);
+    }
+    switch (msg) {
+    case WM_NOTIFY:
+        if (HandleSysLinkNotify(lp)) return 0;
+        break;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
+            if (ctx) ctx->done = true;
+            DestroyWindow(h);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if (ctx) ctx->done = true;
+        DestroyWindow(h);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
 void MainWindow::ShowAboutDialog() {
     std::wstring msg =
-        L"M3U8批量下载器_重制版_CCHua\n"
-        L"版本：" + AppVersion() + L"\n\n"
-        L"基于 M3U8 V1.4.8 0508 的静态反编译结果重写，功能对齐：\n"
-        L"批量队列、M3U8/主列表、AES-128、分片下载、FFmpeg 合并、\n"
-        L"HTTP 8787-8790 接口、CatCatch 推送、配置/备份兼容。\n\n"
+        L"M3U8批量下载器_重制版_CCHua\n\n"
+        L"和原版相比怎么样？\n"
+        L"- 原版常用的功能都保留了：批量下载、M3U8 主/子列表、AES-128 加密、断点重试、FFmpeg 合并、HTTP 接口、.dxy 插件、配置与备份兼容。\n"
+        L"- 整体功能覆盖原版约 90%~95%。\n"
+        L"- 几处小差别：旧版插件的“增强接口”菜单暂不支持，插件配置项还没接上，合并助手有两处细节与原版不同，手动选码流偶尔会多弹一次。\n\n"
+        L"重制版多了什么？\n"
+        L"- 单个 exe 就能运行，不用另外安装 .NET、Python 或运行库；自带 32 位插件宿主，64 位系统也能继续用老的 .dxy 插件。\n"
+        L"- 断网时任务显示“等待重连”，网络恢复后自动继续。\n"
+        L"- 损坏的分片会校验并自动重试或跳过，减少合并出错。\n"
+        L"- 一个任务结束马上开始下一个，不用干等；暂停、继续更顺手。\n"
+        L"- 支持下载限速：在“下载 → 设置限速”里填全局限速（KB/s），填 0 表示不限速。\n"
+        L"- 启动时自动检查新版本，可一键打开下载页；下载完成后可自动关机或睡眠。\n"
+        L"- 高分屏（150% / 200% 缩放）下界面文字更清晰。\n\n"
         L"原程序作者：逍遥一仙\n"
         L"重制版作者：CCHua\n"
-        L"重制版仓库：https://github.com/CC-Hua/M3U8-Batch-downloader\n"
         L"重制工程：本机离线构建，无外部运行时依赖。";
-    MessageBoxW(hwnd_, msg.c_str(), L"关于", MB_OK);
+    static bool aboutRegistered = false;
+    if (!aboutRegistered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = AboutDlgProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+        wc.lpszClassName = L"M3U8AboutWindow";
+        RegisterClassExW(&wc);
+        aboutRegistered = true;
+    }
+    UINT dpi = GetLayoutDpiForWindowCompat(hwnd_);
+    HFONT dlgFont = CreateDpiFont(10, dpi);
+    int clientW = ScaleForDpi(560, dpi), clientH = ScaleForDpi(440, dpi);
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    RECT wr{ 0, 0, clientW, clientH };
+    AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
+    int wndW = wr.right - wr.left, wndH = wr.bottom - wr.top;
+    RECT pr{}; GetWindowRect(hwnd_, &pr);
+    int x = pr.left + ((pr.right - pr.left) - wndW) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - wndH) / 2;
+    AboutDlgCtx ctx;
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"M3U8AboutWindow", L"关于", style, x, y, wndW, wndH,
+        hwnd_, nullptr, GetModuleHandleW(nullptr), &ctx);
+    if (!dlg) { if (dlgFont) DeleteObject(dlgFont); return; }
+    HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
+        ScaleForDpi(12, dpi), ScaleForDpi(12, dpi), clientW - ScaleForDpi(24, dpi), clientH - ScaleForDpi(96, dpi), dlg, (HMENU)1300, nullptr, nullptr);
+    // 仓库地址单独占一行并用 SysLink 显示，点击后由 WM_NOTIFY 调用默认浏览器跳转。
+    std::wstring linkText = std::wstring(L"重制版仓库：<a href=\"") + kRepoUrl + L"\">" + kRepoUrl + L"</a>";
+    HWND link = CreateWindowExW(0, L"SysLink", linkText.c_str(), WS_CHILD | WS_VISIBLE,
+        ScaleForDpi(14, dpi), clientH - ScaleForDpi(76, dpi), clientW - ScaleForDpi(24, dpi), ScaleForDpi(24, dpi),
+        dlg, (HMENU)1301, nullptr, nullptr);
+    HWND close = CreateWindowExW(0, L"BUTTON", L"关闭",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+        (clientW - ScaleForDpi(88, dpi)) / 2, clientH - ScaleForDpi(12 + 32, dpi),
+        ScaleForDpi(88, dpi), ScaleForDpi(32, dpi), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
+    for (HWND c : { edit, link, close }) SendMessageW(c, WM_SETFONT, (WPARAM)dlgFont, TRUE);
+    std::wstring editText;
+    for (wchar_t c : msg) {
+        if (c == L'\n') editText.push_back(L'\r');
+        editText.push_back(c);
+    }
+    SetWindowTextW(edit, editText.c_str());
+    SendMessageW(edit, EM_SETSEL, 0, 0);
+    EnableWindow(hwnd_, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    SetForegroundWindow(dlg);
+    SetFocus(close);
+    MSG loopMsg{};
+    while (!ctx.done && GetMessageW(&loopMsg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(dlg, &loopMsg)) {
+            TranslateMessage(&loopMsg);
+            DispatchMessageW(&loopMsg);
+        }
+    }
+    if (IsWindow(dlg)) DestroyWindow(dlg);
+    if (dlgFont) DeleteObject(dlgFont);
+    EnableWindow(hwnd_, TRUE);
+    SetForegroundWindow(hwnd_);
 }
 struct UpdateLogDlgCtx { bool done = false; };
 
@@ -2807,6 +2919,9 @@ static LRESULT CALLBACK UpdateLogDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return DefWindowProcW(h, msg, wp, lp);
     }
     switch (msg) {
+    case WM_NOTIFY:
+        if (HandleSysLinkNotify(lp)) return 0;
+        break;
     case WM_COMMAND:
         if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) {
             if (ctx) ctx->done = true;
@@ -2823,41 +2938,57 @@ static LRESULT CALLBACK UpdateLogDlgProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 static std::wstring BuiltinUpdateLogText() {
+    // 只列出最近 10 个已发布版本，更多历史更新点击下方仓库链接查看。
     return
         L"M3U8 批量下载器 重制版_CCHua\r\n"
+        L"最近 10 个版本更新说明\r\n"
         L"\r\n"
-        L"重制版与原版的对齐度\r\n"
+        L"v0.0.43 右键菜单精简\r\n"
+        L"- 任务列表右键菜单删除“重新开始”，保留：暂停任务 / 重命名 / 删除任务。\r\n"
+        L"- 失败队列的“删除”同步改为“删除任务”。\r\n"
         L"\r\n"
-        L"总体评估：核心功能对齐度高，约 90%–95%（按功能覆盖评估，不是逐行复刻）。\r\n"
+        L"v0.0.42 读取重试与失败队列修复\r\n"
+        L"- 读取 M3U8 主列表遇到网络类错误自动重试 2 次，KEY 下载同样重试 2 次。\r\n"
+        L"- 修复失败队列重新入队时（任务列表已满）秒失败的问题；重新入队会清除旧失败状态，排在队尾执行。\r\n"
+        L"- 修复停留在失败队列页签时，“当前队列(N)”表头计数不刷新的问题。\r\n"
+        L"- 任务列表右键新增“重命名”（合并/转码中禁用）；右键菜单宽度收紧为刚好容纳文字。\r\n"
+        L"- 全局日志去掉“任务失败：失败：”重复前缀。\r\n"
         L"\r\n"
-        L"已对齐：\r\n"
-        L"- 主窗口、原生菜单、队列/失败队列、状态栏、关于/赞助窗口。\r\n"
-        L"- M3U8 主列表与媒体列表、相对地址、重定向、AES-128、KEY/IV、#EXT-X-MAP、#EXT-X-BYTERANGE、独立音轨、手动选择码流。\r\n"
-        L"- aria2 优先、WinHTTP 回退、分片并发、失败重试、Range、限速和真实速度统计。\r\n"
-        L"- 预合并直出 MP4、FFmpeg 回退、concat/TS/RAW、合并助手、后置处理。\r\n"
-        L"- 协议头、代理、超时、并发、完成后关机/睡眠、HTTP API、临时目录。\r\n"
-        L"- .dxy 插件加载，以及解析地址、更改 TS、处理 KEY、解码、初始化和卸载基础事件。\r\n"
+        L"v0.0.41 更新提示与列表细节\r\n"
+        L"- “检查更新”提示框新增“更新内容”，直接显示 Release 更新要点。\r\n"
+        L"- 主界面按钮顺序调整为：清空队列 / 全部暂停 / 全部开始。\r\n"
+        L"- 修复失败队列重新加入队列后偶发停在“暂停”状态的问题。\r\n"
+        L"- 分片下载百分比精确到两位小数；“失败原因”列宽按表头收紧。\r\n"
         L"\r\n"
-        L"已知差异：\r\n"
-        L"- 旧版易语言“增强接口”的对象 ABI 未复刻，旧插件菜单不会注册。\r\n"
-        L"- 插件配置项尚未接入；合并助手有两处边界行为与原版不同。\r\n"
-        L"- 手动码流弹窗是按任务触发还是全局一次，尚未逐项实测。\r\n"
-        L"- 具体差异见《功能对比清单》。\r\n"
+        L"v0.0.40 队列调度与 HTTP 续跑修复\r\n"
+        L"- 修复右键删除任务后列表自动跳回顶部。\r\n"
+        L"- 修复合并/转码占用下载槽位，导致下一批任务延迟启动的问题。\r\n"
+        L"- 调度改为严格按队列顺序 FIFO，调整并发不会随机挑选任务。\r\n"
+        L"- 修复 HTTP 接口写入的任务完成后，等待中的任务不继续执行的问题。\r\n"
         L"\r\n"
-        L"重制版新增的功能介绍\r\n"
+        L"v0.0.39 修复下载完成后不合并/转码\r\n"
+        L"- 修复分片全部下载完成后任务停在“执行中 100%”，不进入合并和转码的问题。\r\n"
         L"\r\n"
-        L"- 原生 x64 主程序，C++17/Win32 静态链接，不依赖 .NET、Python 或 VC++ 运行库。\r\n"
-        L"- 32 位 plugin_host.exe 插件宿主，解决 x64 主程序加载 32 位 .dxy 插件。\r\n"
-        L"- 插件原生接口 v2：注册菜单、写执行日志、向主队列添加任务、读取版本/代理。\r\n"
-        L"- 断网任务显示“等待重连”，联网后自动继续。\r\n"
-        L"- TS 分片首字节与 188 字节边界校验；损坏分片可重试或跳过并记录。\r\n"
-        L"- 任务结束立即调度，队列衔接不再等待定时器；暂停不必先选中执行中任务。\r\n"
-        L"- 启动不自动读取 bakup.txt，退出保留备份，启动先清空 log.log。\r\n"
-        L"- 不比较 aria2/FFmpeg 版本，仅保留组件存在性与启动失败提示。\r\n"
-        L"- 更新日志内置，并提供 HTTP /enablelog 日志开关。\r\n"
-        L"- 启动时检查 GitHub Release 新版本；提示中可选择打开下载页、忽略本次更新或稍后提醒。\r\n"
-        L"- Per-Monitor V2 高 DPI：125% 及以下保持 v0.0.36 的 96 DPI 初始尺寸和字号，150% 以上按显示器 DPI 放大；跨屏拖动自动重建字体和布局。\r\n"
-        L"- 完成后睡眠，以及 --shutdown-dry-run、--shutdown-test 验证开关。\r\n";
+        L"v0.0.38 全部暂停与暂停语义\r\n"
+        L"- 主界面“暂停”改为“全部暂停”，等待中的任务不会自动补位。\r\n"
+        L"- 同时下载任务数调小时，被暂停的任务回到“等待中”并保留已下载进度。\r\n"
+        L"- 任务列表右键新增“暂停 / 继续”；合并中的任务等当前合并完成后再停止。\r\n"
+        L"\r\n"
+        L"v0.0.37 高 DPI 与启动更新检查\r\n"
+        L"- 支持 Per-Monitor V2 高 DPI，跨屏拖动自动重建字体和布局。\r\n"
+        L"- 启动后台检查 GitHub Release 新版本，可打开下载页、忽略本次更新或稍后提醒。\r\n"
+        L"\r\n"
+        L"v0.0.36 任务与分片并发拆分\r\n"
+        L"- 新增“分片同时下载数”，独立控制每个任务内部同时下载的分片数。\r\n"
+        L"- aria2 全局并发上限按“任务数 × 分片数”动态调整。\r\n"
+        L"\r\n"
+        L"v0.0.35 并发设置修复\r\n"
+        L"- 修复“修改同时下载数无效”等数字输入设置不生效的问题，修改后立即触发队列调度。\r\n"
+        L"- “关于”窗口补充 GitHub 仓库地址。\r\n"
+        L"\r\n"
+        L"v0.0.34 重制版首个公开版本\r\n"
+        L"- 对齐原版核心功能：批量队列、主列表/媒体列表、AES-128、分片下载、FFmpeg 合并、\r\n"
+        L"  HTTP 接口、32 位插件宿主、配置/备份兼容。\r\n";
 }
 
 void MainWindow::ShowUpdateLogDialog() {
@@ -2891,12 +3022,17 @@ void MainWindow::ShowUpdateLogDialog() {
     if (!dlg) { if (dlgFont) DeleteObject(dlgFont); return; }
     HWND edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
-        ScaleForDpi(12, dpi), ScaleForDpi(12, dpi), clientW - ScaleForDpi(24, dpi), clientH - ScaleForDpi(56, dpi), dlg, (HMENU)1300, nullptr, nullptr);
+        ScaleForDpi(12, dpi), ScaleForDpi(12, dpi), clientW - ScaleForDpi(24, dpi), clientH - ScaleForDpi(96, dpi), dlg, (HMENU)1300, nullptr, nullptr);
+    // “更多更新”单独一行并铺满宽度，SysLink 点击后由 WM_NOTIFY 调用默认浏览器跳转。
+    std::wstring moreText = std::wstring(L"更多更新请前往：<a href=\"") + kRepoUrl + L"\">" + kRepoUrl + L"</a>";
+    HWND link = CreateWindowExW(0, L"SysLink", moreText.c_str(), WS_CHILD | WS_VISIBLE,
+        ScaleForDpi(14, dpi), clientH - ScaleForDpi(76, dpi), clientW - ScaleForDpi(24, dpi), ScaleForDpi(24, dpi),
+        dlg, (HMENU)1301, nullptr, nullptr);
     HWND close = CreateWindowExW(0, L"BUTTON", L"关闭",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-        clientW - ScaleForDpi(12 + 88, dpi), clientH - ScaleForDpi(12 + 32, dpi),
+        (clientW - ScaleForDpi(88, dpi)) / 2, clientH - ScaleForDpi(12 + 32, dpi),
         ScaleForDpi(88, dpi), ScaleForDpi(32, dpi), dlg, (HMENU)IDCANCEL, nullptr, nullptr);
-    for (HWND c : { edit, close }) SendMessageW(c, WM_SETFONT, (WPARAM)dlgFont, TRUE);
+    for (HWND c : { edit, link, close }) SendMessageW(c, WM_SETFONT, (WPARAM)dlgFont, TRUE);
     std::wstring editText;
     editText.reserve(text.size() + 2);
     for (wchar_t c : text) {

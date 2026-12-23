@@ -24,11 +24,22 @@ $installDir = 'E:\Program Files\M3U8'
 if (Test-Path -LiteralPath $installDir) {
     $built = @(Get-ChildItem -LiteralPath (Join-Path $root 'dist') -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue)
     foreach ($f in $built) {
+        $target = Join-Path $installDir $f.Name
         try {
-            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $installDir $f.Name) -Force
+            Copy-Item -LiteralPath $f.FullName -Destination $target -Force
             Write-Host "synced: $($f.Name)"
         } catch {
-            Write-Warning "同步跳过（目标文件被占用，请先关闭正在运行的程序）：$($f.Name)"
+            # 同名 exe 正在运行时无法直接覆盖：先改名腾位（运行中的程序仍可用），再同步新文件。
+            try {
+                $old = "$target.old"
+                if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
+                Move-Item -LiteralPath $target -Destination $old -Force
+                Copy-Item -LiteralPath $f.FullName -Destination $target -Force
+                Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+                Write-Host "synced (old running exe renamed): $($f.Name)"
+            } catch {
+                Write-Warning "同步跳过（目标文件被占用，请先关闭正在运行的程序）：$($f.Name)"
+            }
         }
     }
     $deployed = @(Get-ChildItem -LiteralPath $installDir -Filter 'M3U8_Rewrite_v*.exe' -File -ErrorAction SilentlyContinue)
