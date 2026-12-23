@@ -204,7 +204,7 @@ New-ZipFromDirectory $srcStage $srcZip
 # 写全量校验清单：发布包、主程序、组件和配置都可直接核对。
 $sumLines = @()
 $sumTargets = @(
-    (Join-Path $dist "M3U8_Rewrite_v$Version.exe"),
+    $mainExe,
     $releaseZip,
     $srcZip,
     $FFmpegSource,

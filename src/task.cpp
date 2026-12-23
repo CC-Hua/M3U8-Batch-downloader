@@ -229,6 +229,26 @@ void DownloadTask::Resume() {
     SetMessage(L"执行中");
     LogLine(L"任务继续");
 }
+void DownloadTask::PrepareRerun() {
+    // 回收已结束（失败/取消）的旧 worker，避免 Start() 看到旧线程仍挂起而直接返回。
+    if (worker_.Joinable()) worker_.Join();
+    cancel_ = false;
+    paused_ = false;
+    limitPaused_ = false;
+    completed_ = 0;
+    total_ = 0;
+    progress_ = 0;
+    failedSegments_ = 0;
+    autoStart_ = true;
+    {
+        Guard guard(mu_);
+        segments_.clear();
+        finalPath_.clear();
+        tempDir_.clear();
+    }
+    SetMessage(L"等待中");
+    SetState(TaskState::Waiting);
+}
 void DownloadTask::WaitWhilePaused() {
     while (paused_ && !cancel_) Sleep(20);
 }
@@ -261,6 +281,7 @@ bool DownloadTask::IsRunning() const {
 }
 bool DownloadTask::IsActive() const { return IsRunning(); }
 std::wstring DownloadTask::Name() const { Guard lk(mu_); return name_; }
+void DownloadTask::SetName(const std::wstring& n) { Guard lk(mu_); name_ = n; }
 TaskOptions DownloadTask::Options() const { Guard lk(mu_); return opt_; }
 bool DownloadTask::TakePendingAudio(std::wstring& name, std::wstring& url) {
     Guard lk(mu_);
@@ -1316,7 +1337,8 @@ void DownloadTask::RunInternal() {
             ext = L".ts";
         }
     }
-    std::wstring outBase = name_;
+    // 名称可能被“重命名”修改，统一走加锁的 Name() 读取。
+    std::wstring outBase = Name();
     std::wstring lowerBase = ToLowerW(outBase);
     for (const wchar_t* e : { L".mp4", L".ts", L".flv", L".mkv", L".m4a" }) {
         size_t n = wcslen(e);

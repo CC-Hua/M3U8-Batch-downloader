@@ -59,6 +59,9 @@ public:
     void Cancel();
     void Pause();
     void Resume();
+    // 失败/取消的任务重新入队时调用：回收已退出的 worker，把状态重置为“等待中”，
+    // 由调度器（PumpTasks/StartTask）在有空槽位时重新执行。
+    void PrepareRerun();
     void JoinIfFinished();
     bool JoinFor(int ms);
     bool HasWorker() const { return worker_.Joinable(); }
@@ -76,6 +79,7 @@ public:
     TaskOptions Options() const;
     int Id() const { return id_; }
     std::wstring Name() const;
+    void SetName(const std::wstring& n);
     std::wstring Url() const;
     TaskState State() const { return (TaskState)state_.load(); }
     int Progress() const { return progress_.load(); }

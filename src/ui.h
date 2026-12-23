@@ -129,6 +129,8 @@ private:
     HBRUSH bgBrush_ = nullptr;
     int dpi_ = 96;
     int activeTab_ = 0;
+    std::wstring tabSig_;   // 页签标题计数签名（当前队列数/失败队列数），变化时刷新表头
+    bool menuCompact_ = false;   // 列表右键菜单：紧凑宽度（刚好容纳文字，不留多余空白）
     int nextId_ = 1;
     std::vector<std::shared_ptr<DownloadTask>> queue_;
     std::vector<std::shared_ptr<DownloadTask>> failed_;

@@ -18,7 +18,37 @@ if (-not (Test-Path (Join-Path $link 'bin\cpp.exe'))) {
 
 & (Join-Path $Mingw 'bin\mingw32-make.exe') -j4
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Host "OK: dist\M3U8_Rewrite_v0.0.40.exe"
+
+# 产物保留在 dist，并同步一份到本地安装目录；安装目录只保留最新一版 M3U8_Rewrite_v*.exe。
+$installDir = 'E:\Program Files\M3U8'
+if (Test-Path -LiteralPath $installDir) {
+    $built = @(Get-ChildItem -LiteralPath (Join-Path $root 'dist') -Filter 'M3U8*.exe' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $built) {
+        try {
+            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $installDir $f.Name) -Force
+            Write-Host "synced: $($f.Name)"
+        } catch {
+            Write-Warning "同步跳过（目标文件被占用，请先关闭正在运行的程序）：$($f.Name)"
+        }
+    }
+    $deployed = @(Get-ChildItem -LiteralPath $installDir -Filter 'M3U8_Rewrite_v*.exe' -File -ErrorAction SilentlyContinue)
+    if ($deployed.Count -gt 0) {
+        $latest = $deployed | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        foreach ($old in $deployed) {
+            if ($old.FullName -ne $latest.FullName) {
+                try {
+                    Remove-Item -LiteralPath $old.FullName -Force
+                    Write-Host "removed old: $($old.Name)"
+                } catch {
+                    Write-Warning "旧版删除跳过（正在运行）：$($old.Name)"
+                }
+            }
+        }
+        Write-Host "OK: $($latest.FullName)"
+    }
+} else {
+    Write-Host 'OK (install dir not found)'
+}
 
 
 

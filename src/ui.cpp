@@ -83,6 +83,7 @@ enum {
     IDM_OTHER_PLUGIN, IDM_OTHER_TOPMOST, IDM_OTHER_MERGE, IDM_OTHER_CHECKUPDATE,
     IDM_OTHER_UPDATELOG, IDM_OTHER_ABOUT, IDM_OTHER_SPONSOR,
     IDM_QUEUE_RESTART = 31001, IDM_QUEUE_OPEN, IDM_QUEUE_REQUEUE, IDM_QUEUE_DELETE, IDM_QUEUE_COPY, IDM_QUEUE_PAUSE,
+    IDM_QUEUE_RENAME,
     IDM_FAIL_COPYINFO = 31101, IDM_FAIL_REQUEUE, IDM_FAIL_EXPORT_DETAIL, IDM_FAIL_EXPORT_CONFIG, IDM_FAIL_CLEAR
 };
 
@@ -99,7 +100,7 @@ static std::wstring BaseNameForTask(const std::wstring& url) {
     return SanitizeFileName(name);
 }
 static std::wstring AppVersion() {
-    return L"v0.0.42";
+    return L"v0.0.43";
 }
 static std::wstring VersionString() {
     return AppVersion();
@@ -1573,6 +1574,18 @@ void MainWindow::RefreshQueue() {
             if (!SameListText(list, (int)i, 2, status)) ListView_SetItemText(list, (int)i, 2, const_cast<wchar_t*>(status.c_str()));
         }
     }
+    // 页签标题里的数量由两个列表共同决定：停留在“失败队列”时“当前队列(N)”里的 N 变化，
+    // 或反过来，都要重绘页签区域，不能只在当前列表重建时刷新。
+    {
+        std::wstring tabSig = std::to_wstring(queue_.size()) + L"/" + std::to_wstring(failed_.size());
+        if (tabSig != tabSig_) {
+            tabSig_ = tabSig;
+            RECT cr{};
+            GetClientRect(hwnd_, &cr);
+            RECT tabRect{ 0, DpiScale(TAB_Y, dpi_), cr.right, DpiScale(LIST_Y, dpi_) };
+            InvalidateRect(hwnd_, &tabRect, FALSE);
+        }
+    }
     if (vec.empty()) {
         selected_.reset();
     } else {
@@ -1881,6 +1894,11 @@ void MainWindow::StartTask(const std::shared_ptr<DownloadTask>& t) {
     EnforceTaskLimit();
     int active = ActiveTaskCount();
     if (active >= maxTasks_) {
+        // 失败/取消的任务因并发上限暂时排不上：先回收旧 worker 并转回“等待中”，
+        // 否则它会带着 Failed 状态留在队列里，被 OnTimer 当成新失败任务再次移回失败队列。
+        if (t->State() == TaskState::Failed || t->State() == TaskState::Canceled) {
+            t->PrepareRerun();
+        }
         Logger::Inst().Line(L"当前同时下载任务数为 " + std::to_wstring(maxTasks_) + L"，任务已排队");
         return;
     }
@@ -2205,8 +2223,14 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             GetTextExtentPoint32W(dc, text.c_str(), (int)text.size(), &sz);
             SelectObject(dc, old);
             ReleaseDC(h, dc);
-            mis->itemWidth = (UINT)(sz.cx + DpiScale(76, dpi_));
-            mis->itemHeight = (UINT)DpiScale(24, dpi_);
+            if (menuCompact_) {
+                // 右键菜单：左右各留 10px，宽度刚好容纳菜单文字。
+                mis->itemWidth = (UINT)(sz.cx + DpiScale(20, dpi_));
+                mis->itemHeight = (UINT)DpiScale(22, dpi_);
+            } else {
+                mis->itemWidth = (UINT)(sz.cx + DpiScale(76, dpi_));
+                mis->itemHeight = (UINT)DpiScale(24, dpi_);
+            }
             return TRUE;
         }
         break;
@@ -2217,12 +2241,21 @@ LRESULT MainWindow::WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             auto it = menuCheckedText_.find((int)dis->itemID);
             std::wstring text = (it == menuCheckedText_.end()) ? L"" : it->second;
             bool selected = (dis->itemState & ODS_SELECTED) != 0;
-            bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+            bool disabled = (dis->itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
             FillRect(dis->hDC, &dis->rcItem, GetSysColorBrush(selected ? COLOR_HIGHLIGHT : COLOR_MENU));
             SetBkMode(dis->hDC, TRANSPARENT);
             SetTextColor(dis->hDC, disabled ? GetSysColor(COLOR_GRAYTEXT) :
                 (selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : GetSysColor(COLOR_MENUTEXT)));
             HGDIOBJ old = SelectObject(dis->hDC, font_);
+            if (menuCompact_) {
+                // 列表右键菜单：没有勾选列，文字居中于左右 10px 边距内。
+                RECT tr = dis->rcItem;
+                tr.left += DpiScale(10, dpi_);
+                tr.right -= DpiScale(10, dpi_);
+                DrawTextW(dis->hDC, text.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+                SelectObject(dis->hDC, old);
+                return TRUE;
+            }
             RECT tr = dis->rcItem;
             tr.left += DpiScale(10, dpi_);
             tr.right -= DpiScale(32, dpi_);
@@ -3556,21 +3589,29 @@ LRESULT MainWindow::OnNotify(LPNMHDR hdr) {
 void MainWindow::ShowQueueContextMenu(HWND list, const POINT& pt) {
     if (!selected_) return;
     HMENU m = CreatePopupMenu();
+    auto item = [&](UINT id, const std::wstring& text, bool enabled = true) {
+        menuCheckedText_[id] = text;
+        AppendMenuW(m, MF_OWNERDRAW | (enabled ? 0 : (MF_GRAYED | MF_DISABLED)), id, (LPTSTR)(INT_PTR)id);
+    };
     if (list == hFailQueue_) {
-        AppendMenuW(m, MF_STRING, IDM_FAIL_REQUEUE, L"重新排入队列");
-        AppendMenuW(m, MF_STRING, IDM_FAIL_EXPORT_DETAIL, L"导出失败详情");
-        AppendMenuW(m, MF_STRING, IDM_FAIL_EXPORT_CONFIG, L"导出为配置");
-        AppendMenuW(m, MF_STRING, IDM_FAIL_COPYINFO, L"复制附加信息");
-        AppendMenuW(m, MF_STRING, IDM_FAIL_CLEAR, L"清空列表");
-        AppendMenuW(m, MF_STRING, IDM_QUEUE_DELETE, L"删除");
+        item(IDM_FAIL_REQUEUE, L"重新排入队列");
+        item(IDM_FAIL_EXPORT_DETAIL, L"导出失败详情");
+        item(IDM_FAIL_EXPORT_CONFIG, L"导出为配置");
+        item(IDM_FAIL_COPYINFO, L"复制附加信息");
+        item(IDM_FAIL_CLEAR, L"清空列表");
+        item(IDM_QUEUE_DELETE, L"删除任务");
     } else {
         bool paused = selected_->IsPaused();
         bool canToggle = paused || selected_->State() == TaskState::Parsing || selected_->State() == TaskState::Downloading;
-        AppendMenuW(m, MF_STRING | (canToggle ? 0 : MF_GRAYED), IDM_QUEUE_PAUSE, paused ? L"继续" : L"暂停");
-        AppendMenuW(m, MF_STRING, IDM_QUEUE_RESTART, L"重新开始当前下载");
-        AppendMenuW(m, MF_STRING, IDM_QUEUE_DELETE, L"删除");
+        // 合并/转码阶段会占用任务名生成输出文件，此阶段禁用重命名。
+        bool canRename = selected_->State() != TaskState::Merging;
+        item(IDM_QUEUE_PAUSE, paused ? L"继续" : L"暂停任务", canToggle);
+        item(IDM_QUEUE_RENAME, L"重命名", canRename);
+        item(IDM_QUEUE_DELETE, L"删除任务");
     }
+    menuCompact_ = true;
     int cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, hwnd_, nullptr);
+    menuCompact_ = false;
     DestroyMenu(m);
     if (!cmd || !selected_) return;
 
@@ -3588,24 +3629,22 @@ void MainWindow::ShowQueueContextMenu(HWND list, const POINT& pt) {
         RefreshStatus();
         return;
     }
-    if (cmd == IDM_QUEUE_DELETE) {
-        DeleteSelected();
-        return;
-    }
-    if (cmd == IDM_QUEUE_RESTART) {
-        auto old = selected_;
-        auto it = std::find(queue_.begin(), queue_.end(), old);
-        if (it == queue_.end()) return;
-        if (old->IsActive()) old->Cancel();
-        queue_.erase(it);
-        auto nt = std::make_shared<DownloadTask>(nextId_++, old->Name(), old->Url(), opts_);
-        AttachTaskCallback(nt);
-        queue_.push_back(nt);
-        selected_ = nt;
-        StartTask(nt);
+    if (cmd == IDM_QUEUE_RENAME) {
+        auto t = selected_;
+        if (!t || t->State() == TaskState::Merging) return;
+        bool ok = false;
+        std::wstring v = ShowInputDialog(hwnd_, L"重命名任务", L"任务名称：", t->Name(), false, &ok);
+        if (!ok) return;
+        v = TrimW(v);
+        if (v.empty() || v == t->Name()) return;
+        t->SetName(SanitizeFileName(v));
         SaveBackup();
         RefreshQueue();
         RefreshDetail();
+        return;
+    }
+    if (cmd == IDM_QUEUE_DELETE) {
+        DeleteSelected();
         return;
     }
     if (cmd == IDM_FAIL_COPYINFO) {
@@ -3880,6 +3919,9 @@ void MainWindow::MoveFailedToQueue(const std::shared_ptr<DownloadTask>& t) {
     failed_.erase(it);
     queue_.push_back(t);
     selected_ = t;
+    // 重新入队先清掉上一次的 Failed 状态和旧失败信息，转为“等待中”，
+    // 之后再交给调度器启动，避免被 OnTimer 当成“刚失败的任务”又移回失败队列（秒失败）。
+    t->PrepareRerun();
     // 走统一启动入口：并发槽位、全部暂停、手动选码流和日志分段都由 StartTask 处理，
     // 直接 Start() 会绕过并发限制，任务可能在解析阶段被让位后停在暂停态。
     StartTask(t);
